@@ -5309,10 +5309,28 @@ function animate() {
     const buildingDistance = firstBuildingDistance(camRay.ray, fullDist);
     const obstruction = Math.min(buildingDistance, firstHit?.distance ?? Infinity);
     let targetDist = Math.min(fullDist, Math.max(2.2, obstruction - 0.5));
-    const atWall = buildingDistance === obstruction ||
-      (firstHit?.object === bridgeCameraMesh && Math.abs(firstHit.face.normal.y) < 0.3);
-    if (atWall && obstruction < 3.4) {
-      // With the walker's back to a wall there is no room for a normal
+    if (obstruction < 3.4 && firstHit?.object === bridgeCameraMesh &&
+        firstHit.distance === obstruction && Math.abs(firstHit.face.normal.y) < 0.3) {
+      // The shore path runs obliquely along the abutment. Slide the
+      // camera along that face rather than losing the view down the quay.
+      const normal = firstHit.face.normal;
+      const tx = -normal.z, tz = normal.x;
+      const along = fullDist * (_toCam.x * tx + _toCam.z * tz);
+      const previousSide = tx * (camera.position.x - _head.x) + tz * (camera.position.z - _head.z);
+      const side = Math.sign(Math.abs(along) > 0.8 ? along : previousSide) || 1;
+      const travel = side * Math.max(3.6, Math.abs(along));
+      const inward = (_toCam.x * normal.x + _toCam.z * normal.z) * Math.max(0, obstruction - 0.55);
+      _toCam.set(normal.x * inward + tx * travel, _toCam.y * fullDist, normal.z * inward + tz * travel);
+      targetDist = _toCam.length();
+      _toCam.normalize();
+      // The slide can point toward an adjacent facade or the next pier.
+      camRay.set(_head, _toCam);
+      camRay.far = targetDist;
+      const slideHit = camRay.intersectObjects(occluders, false)[0];
+      const stop = Math.min(firstBuildingDistance(camRay.ray, targetDist), slideHit?.distance ?? Infinity);
+      targetDist = Math.min(targetDist, Math.max(0.1, stop - camera.near));
+    } else if (buildingDistance === obstruction && obstruction < 3.4) {
+      // With the walker's back to a house there is no room for a normal
       // chase shot. Rise along the face, keeping him in frame.
       const clearance = Math.max(0, obstruction - 0.55);
       _toCam.multiplyScalar(clearance);

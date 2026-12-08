@@ -378,14 +378,12 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
   backdrop-filter: none;
 }
 .atlas { max-width: 1440px; margin: 0 auto; padding-bottom: 36px; }
-.masthead, .guide-top, .wordmark, .guide-link, .eyebrow, .expedition-grid > div { display: flex; align-items: center; }
+.masthead, .guide-top, .guide-link, .expedition-grid > div { display: flex; align-items: center; }
 .masthead {
-  justify-content: space-between;
-  min-height: 86px;
+  justify-content: flex-end;
+  min-height: 65px;
   border-bottom: 3px double var(--ink);
 }
-.wordmark { gap: 10px; font-size: 24px; font-weight: 600; letter-spacing: -.035em; }
-.wordmark .icon { height: 34px; width: 34px; stroke-width: 1.25; }
 .guide-link, #hud-guide {
   margin: 0; box-shadow: none; color: var(--ink); background: transparent;
   font: 600 13px var(--atlas-sans); letter-spacing: .01em; text-transform: none;
@@ -402,13 +400,12 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
 .eyebrow, .dateline {
   font: 650 10px/1.5 var(--atlas-sans); text-transform: uppercase; letter-spacing: .17em;
 }
-.eyebrow { gap: 10px; color: var(--red); }
-.red-rule { width: 26px; height: 2px; background: currentColor; }
 .cover h1 {
   font: 500 clamp(60px, 6.8vw, 115px)/.88 'EB Garamond', Georgia, serif;
-  letter-spacing: -.065em; margin: 23px 0 25px;
+  letter-spacing: -.065em; margin: 0 0 20px;
 }
 .cover h1 i { font-weight: 400; }
+.cover-tagline { font-size: clamp(22px, 1.9vw, 30px); line-height: 1.16; text-wrap: balance; margin-bottom: 16px; }
 .dateline { color: var(--ink-soft); letter-spacing: .16em; font-size: 11px; }
 .dateline span { margin: 0 7px; color: var(--red); }
 .intro-text { max-width: 410px; color: var(--ink-soft); font-size: clamp(19px, 1.55vw, 24px); line-height: 1.38; margin: 21px 0 0; }
@@ -446,11 +443,9 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
 }
 #field-guide::backdrop { background: #112a3399; }
 .guide-inner { padding: 24px 30px; }
-.guide-top { justify-content: space-between; border-bottom: 3px double var(--paper-line); padding-bottom: 12px; }
-.guide-top .wordmark { font-size: 18px; }
-.guide-top .icon { width: 25px; height: 25px; }
+.guide-top { justify-content: space-between; border-bottom: 3px double var(--paper-line); padding-bottom: 12px; margin-bottom: 16px; }
 .close-x { border: 1px solid var(--paper-line); color: var(--ink); background: transparent; width: 38px; height: 38px; font: 22px var(--atlas-sans); padding: 0; margin: 0; box-shadow: none; }
-.guide-inner h2 { font: 500 43px/1.1 'EB Garamond', Georgia, serif; margin: 21px 0 10px; }
+.guide-inner h2 { font: 500 43px/1.1 'EB Garamond', Georgia, serif; }
 .guide-inner p { font-size: 18px; line-height: 1.35; }
 .bindings { margin: 20px 0; font: 13px/1.45 var(--atlas-sans); }
 .bindings div { border-top: 1px solid var(--paper-line); padding: 8px 0; display: grid; grid-template-columns: 32% 1fr; gap: 8px; }
@@ -495,11 +490,8 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
 }
 @media (max-width: 700px) {
   #intro { padding-inline: 22px; }
-  .masthead { min-height: 65px; }
-  .wordmark { font-size: 21px; }
-  .wordmark .icon { width: 28px; height: 28px; }
   .cover { grid-template-columns: 1fr; padding: 28px 0; gap: 28px; }
-  .cover h1 { font-size: clamp(65px, 14vw, 86px); margin: 17px 0; }
+  .cover h1 { font-size: clamp(65px, 14vw, 86px); margin-bottom: 17px; }
   .intro-text { margin-top: 14px; max-width: 36em; font-size: 19px; }
   #start-btn { margin-top: 18px; }
   .harbor-plate figcaption { margin-top: 6px; }

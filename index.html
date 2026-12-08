@@ -27,21 +27,19 @@
       <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 0 1 14 0z"/><circle cx="12" cy="10" r="2.5"/></symbol>
       <symbol id="i-boat" viewBox="0 0 24 24"><path d="M3 16l3 4h12l3-4zM11 3v13M9 5L4 13h5zM14 5v8h5z"/></symbol>
       <symbol id="i-chart" viewBox="0 0 24 24"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/></symbol>
-      <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m15.8 8.2-2.5 5.1-5.1 2.5 2.5-5.1zM12 1v3M12 20v3M1 12h3M20 12h3"/></symbol>
     </defs>
   </svg>
   <div id="intro" class="overlay">
     <div class="atlas">
       <header class="masthead">
-        <div class="wordmark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-compass"></use></svg> The Literary Atlas</div>
         <button class="guide-link" data-guide><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-book"></use></svg> Field guide</button>
       </header>
       <main class="cover">
         <div class="cover-copy">
-          <p class="eyebrow"><span class="red-rule"></span> An interactive historical atlas</p>
           <h1><i>Melville&rsquo;s</i><br>Manhattan</h1>
+          <p class="cover-tagline">Walk the New York Herman Melville knew.</p>
           <div class="dateline">New York City <span aria-hidden="true">/</span> 1819 &ndash; 1891</div>
-          <p class="intro-text">Walk the island Herman Melville was born on, fled, and came back to. Step ashore as the customs inspector of East 26th Street and chart the six places that shaped his New York.</p>
+          <p class="intro-text">Step ashore as the customs inspector of East 26th Street and chart the six places that shaped his New York.</p>
           <button class="primary" id="start-btn" disabled>Charting the island&hellip;</button>
           <p id="load-note" class="save-note hidden" role="status">Preparing the streets and harbor&hellip;</p>
         </div>
@@ -62,8 +60,10 @@
   </div>
   <dialog id="field-guide" aria-labelledby="guide-heading">
     <div class="guide-inner">
-      <div class="guide-top"><span class="wordmark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-compass"></use></svg> The Literary Atlas</span><form method="dialog"><button class="close-x" aria-label="Close field guide">&times;</button></form></div>
-      <h2 id="guide-heading">Field guide</h2>
+      <div class="guide-top">
+        <h2 id="guide-heading">Field guide</h2>
+        <form method="dialog"><button class="close-x" aria-label="Close field guide">&times;</button></form>
+      </div>
       <p class="guide-intro">You step ashore at the Battery. Follow the compass to a red marker, or choose a destination in the Chart Key.</p>
       <dl class="bindings">
         <div><dt>Walk</dt><dd>W A S D, arrow keys, or left thumb</dd></div>

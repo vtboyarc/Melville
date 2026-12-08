@@ -14,6 +14,7 @@ let sfx = null;      // one-shots
 let noiseBuf = null; // one shared white-noise buffer for every noise voice
 
 let surfDistGain = null; // surf loudness by distance to the shoreline
+let buoyPanner = null;
 let muted = false;
 let ducked = false;
 let bellTimer = 6;
@@ -216,13 +217,17 @@ export const audio = {
     }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
-    ctx = new AC();
+    try { ctx = new AC(); } catch { return; }
     master = ctx.createGain();
     master.gain.value = muted ? 0 : 0.9;
     const comp = ctx.createDynamicsCompressor();
     master.connect(comp).connect(ctx.destination);
     ambience = ctx.createGain();
     ambience.connect(master);
+    if (ctx.createStereoPanner) {
+      buoyPanner = ctx.createStereoPanner();
+      buoyPanner.connect(ambience);
+    }
     sfx = ctx.createGain();
     sfx.connect(master);
     noiseBuf = makeNoise(2);
@@ -239,7 +244,7 @@ export const audio = {
     });
   },
 
-  // dt in seconds; o = { px, pz, shore, ducked }
+  // rightX and rightZ are the camera's ground-plane right vector.
   update(dt, o) {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
@@ -252,12 +257,18 @@ export const audio = {
       ambience.gain.setTargetAtTime(ducked ? 0.35 : 1, t, 0.3);
     }
 
+    const dx = BUOY.x - o.px, dz = BUOY.z - o.pz;
+    const buoyDistance = Math.hypot(dx, dz);
+    if (buoyPanner) {
+      const pan = (dx * o.rightX + dz * o.rightZ) / Math.max(5, buoyDistance);
+      buoyPanner.pan.setTargetAtTime(0.8 * pan, t, 0.15);
+    }
+
     bellTimer -= dt;
     if (bellTimer <= 0) {
       bellTimer = 9 + Math.random() * 5;
-      const d = Math.hypot(o.px - BUOY.x, o.pz - BUOY.z);
-      const g = Math.max(0, 1 - d / 190);
-      if (g > 0.03) bell(233, 0.02 + 0.2 * g * g, ambience);
+      const g = Math.max(0, 1 - buoyDistance / 190);
+      if (g > 0.03) bell(233, 0.02 + 0.2 * g * g, buoyPanner || ambience);
     }
 
     gullTimer -= dt;

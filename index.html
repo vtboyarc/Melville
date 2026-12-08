@@ -2,59 +2,90 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Melville's Manhattan — An Explorer</title>
   <meta name="description" content="Walk Herman Melville's New York, 1819–1891. Explore the six sites of his Manhattan: his birthplace, his customs posts, his house on East 26th Street, and more." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐋</text></svg>" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=IM+Fell+English+SC&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./fonts.css" />
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./navigation.css" />
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+        "three": "./vendor/three/three.module.min.js",
+        "three/addons/": "./vendor/three/addons/"
       }
     }
   </script>
 </head>
 <body>
-  <canvas id="scene"></canvas>
+  <canvas id="scene" tabindex="-1" aria-label="Manhattan walking map"></canvas>
 
-  <!-- Title screen -->
+  <svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v14c-3-1-6-1-9 1-3-2-6-2-9-1zM12 6v14"/></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 0 1 14 0z"/><circle cx="12" cy="10" r="2.5"/></symbol>
+      <symbol id="i-boat" viewBox="0 0 24 24"><path d="M3 16l3 4h12l3-4zM11 3v13M9 5L4 13h5zM14 5v8h5z"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="m3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16"/></symbol>
+    </defs>
+  </svg>
   <div id="intro" class="overlay">
-    <div class="intro-inner">
-      <div class="rule-top"></div>
-      <h1>Melville&rsquo;s Manhattan</h1>
-      <p class="subtitle">The customs inspector of East 26th Street &nbsp;&middot;&nbsp; 1819&ndash;1891</p>
-      <blockquote>
-        &ldquo;There now is your insular city of the Manhattoes, belted round by wharves
-        as Indian isles by coral reefs &mdash; commerce surrounds it with her surf.&rdquo;
-        <cite>&mdash; Moby-Dick, Chapter&nbsp;I</cite>
-      </blockquote>
-      <p class="intro-text">
-        Walk the island Herman Melville was born on, fled, and came back to.
-        Find the <span class="red">six red markers</span> &mdash; the true places of his
-        New York &mdash; and chart them all.
-      </p>
-      <div class="controls-hint">
-        <span><b>W A S D</b> / arrow keys to walk</span>
-        <span><b>Drag</b> to look around</span>
-        <span><b>E</b> or tap to visit a site</span>
-        <span><b>M</b> for the bird&rsquo;s-eye chart view</span>
-        <span><b>Tap</b> any pin or landmark to read about it</span>
-        <span>On touch screens: left thumb walks, right thumb looks</span>
-      </div>
-      <button id="start-btn" disabled>Charting the island&hellip;</button>
-      <p id="load-note" class="save-note hidden">Still charting the island&hellip; this page needs a connection to cdn.jsdelivr.net to load Three.js.</p>
-      <div class="rule-bottom"></div>
+    <div class="atlas">
+      <header class="masthead">
+        <button class="guide-link" data-guide><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-book"></use></svg> Field guide</button>
+      </header>
+      <main class="cover">
+        <div class="cover-copy">
+          <h1><i>Melville&rsquo;s</i><br>Manhattan</h1>
+          <p class="cover-tagline">Walk the New York Herman Melville knew.</p>
+          <div class="dateline">New York City <span aria-hidden="true">/</span> 1819 &ndash; 1891</div>
+          <p class="intro-text">Step ashore as the customs inspector of East 26th Street and chart the six places that shaped his New York.</p>
+          <button class="primary" id="start-btn" disabled>Charting the island&hellip;</button>
+          <p id="load-note" class="save-note hidden" role="status">Preparing the streets and harbor&hellip;</p>
+        </div>
+        <figure class="harbor-plate">
+          <div class="plate-frame"><img src="./assets/harbor-engraving.webp" width="1536" height="1024" alt="An engraving-style illustration of a square-rigged ship under sail off the Manhattan waterfront." fetchpriority="high"></div>
+          <figcaption><span><em>Fig. I</em> &nbsp; The Port of New York</span></figcaption>
+        </figure>
+      </main>
+      <section class="expedition" aria-labelledby="expedition-title">
+        <h2 class="eyebrow" id="expedition-title">The expedition</h2>
+        <div class="expedition-grid">
+          <div><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-chart"></use></svg><div><h3>Walk the island</h3><p>Explore the streets of old Manhattan.</p></div></div>
+          <div><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-pin"></use></svg><div><h3>Chart six sites</h3><p>Collect an artifact at each red marker.</p></div></div>
+          <div><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-boat"></use></svg><div><h3>Cross the harbor</h3><p>Board the launch to the Statue of Liberty.</p></div></div>
+        </div>
+      </section>
     </div>
   </div>
+  <dialog id="field-guide" aria-labelledby="guide-heading">
+    <div class="guide-inner">
+      <div class="guide-top">
+        <h2 id="guide-heading">Field guide</h2>
+        <form method="dialog"><button class="close-x" aria-label="Close field guide">&times;</button></form>
+      </div>
+      <p class="guide-intro">You step ashore at the Battery. Follow the compass to a red marker, or choose a destination in the Chart Key.</p>
+      <dl class="bindings">
+        <div><dt>Walk</dt><dd>W A S D, arrow keys, or left thumb</dd></div>
+        <div><dt>Look around</dt><dd>Drag, swipe with your right thumb, or use J / L</dd></div>
+        <div><dt>Camera distance</dt><dd>Scroll or use + / &minus;</dd></div>
+        <div><dt>Visit or board</dt><dd>E, Enter, or the on-screen prompt</dd></div>
+        <div><dt>Chart view</dt><dd>M or the Chart View button</dd></div>
+      </dl>
+      <p>Tap pins and named landmarks to read their stories. Walk to a site to claim its artifact. At the Battery landing, the steam launch makes the crossing to Bedloe&rsquo;s Island.</p>
+      <details id="artifact-journal">
+        <summary>Collected artifacts <span id="artifact-count">0 of 6</span></summary>
+        <p id="artifact-empty">Visit a red marker on foot to add your first artifact.</p>
+        <dl id="artifact-list"></dl>
+      </details>
+      <blockquote>&ldquo;There now is your insular city of the Manhattoes, belted round by wharves as Indian isles by coral reefs &mdash; commerce surrounds it with her surf.&rdquo;<cite>Herman Melville &middot; Moby-Dick, Chapter I</cite></blockquote>
+    </div>
+  </dialog>
 
   <!-- HUD -->
   <div id="hud" class="hidden">
     <!-- landmark names over the bird's-eye chart (filled in by main.js) -->
+    <div id="chart-bearing" aria-hidden="true" hidden></div>
     <div id="chart-labels"></div>
     <div id="hud-top">
       <div id="hud-title">MELVILLE&rsquo;S&nbsp;MANHATTAN</div>
@@ -62,13 +93,16 @@
     </div>
     <details id="chart-key" open>
       <summary>Chart Key</summary>
+      <p class="key-instruction">Select a site to set your compass.</p>
       <ol id="key-list"></ol>
-      <div class="key-note">Tap any red pin or named landmark&nbsp;&mdash; on the streets or from the chart view&nbsp;&mdash; to read its story. A site is charted only on foot, at its marker.</div>
+      <div class="key-note">Tap a pin or landmark to read its story. Walk to a site to collect its artifact.</div>
     </details>
     <div id="compass" title="Points toward the nearest uncharted site">
-      <div id="compass-arrow"></div>
+      <div class="compass-dial" aria-hidden="true"><div id="compass-arrow"></div></div>
+      <div class="compass-legend"><span id="compass-mode"></span><span id="compass-name"></span></div>
     </div>
     <button id="view-btn" title="Toggle bird's-eye chart view (M)">Chart View</button>
+    <button id="hud-guide" aria-label="Open field guide" title="Field guide" data-guide><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-book"></use></svg></button>
     <button id="mute-btn" title="Sound is on — tap to mute">&#9834;</button>
   </div>
 
@@ -79,26 +113,26 @@
   </div>
 
   <button id="visit-btn" class="hidden">&#9875;&ensp;<span id="visit-label">Visit site</span></button>
-  <div id="toast" class="hidden"></div>
+  <div id="toast" role="status" class="hidden"></div>
 
   <!-- Site card -->
-  <div id="card" class="overlay hidden">
+  <dialog id="card" class="overlay hidden" aria-labelledby="card-title">
     <div class="card-inner">
       <div class="card-seal"><span id="card-num">1</span></div>
-      <h2 id="card-title"></h2>
+      <h2 id="card-title" tabindex="-1" autofocus></h2>
       <p id="card-dates" class="dates"></p>
       <div id="card-media"></div>
       <div id="card-body"></div>
       <p id="card-artifact" class="artifact"></p>
       <button id="card-close">Continue exploring</button>
     </div>
-  </div>
+  </dialog>
 
   <!-- Epilogue -->
-  <div id="epilogue" class="overlay hidden">
+  <dialog id="epilogue" class="overlay hidden" aria-labelledby="epilogue-title">
     <div class="card-inner epilogue-inner">
       <div class="rule-top"></div>
-      <h2>The Tide Turns</h2>
+      <h2 id="epilogue-title" tabindex="-1" autofocus>The Tide Turns</h2>
       <div id="epilogue-body"></div>
       <blockquote class="ep-quote">
         &ldquo;It is not down in any map; true places never are.&rdquo;
@@ -107,7 +141,7 @@
       <button id="epilogue-close">Keep walking the island</button>
       <div class="rule-bottom"></div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Touch joystick -->
   <div id="joystick" class="hidden"><div id="stick"></div></div>
@@ -133,8 +167,13 @@
       if (document.getElementById('start-btn').disabled && !note.dataset.failed) note.classList.remove('hidden');
     }, 12000);
   </script>
-  <!-- the error event also fires when an import (Three.js on the CDN) fails to load -->
+  <script>
+    const guideDialog = document.getElementById('field-guide');
+    document.querySelectorAll('[data-guide]').forEach(button => {
+      button.addEventListener('click', () => guideDialog.showModal());
+    });
+  </script>
   <script type="module" src="./js/main.js"
-    onerror="loadFailed('Three.js could not be loaded from cdn.jsdelivr.net. Check your connection or content blocker, then reload.')"></script>
+    onerror="loadFailed('The island could not be loaded. Reload the page to try again.')"></script>
 </body>
 </html>

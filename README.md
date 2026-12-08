@@ -1,8 +1,8 @@
 # Melville's Manhattan 🐋
 
-A small browser game: walk Herman Melville's New York, 1819–1891.
+Walk Herman Melville's New York, 1819–1891, in an illustrated, playable historical atlas.
 
-Explore a parchment-and-ink, low-poly Manhattan of the 1880s as the old
+Explore a parchment-and-ink, low-poly Manhattan of the late nineteenth century as the old
 customs inspector himself. Find the six red markers — the true places of
 Melville's island — read their stories, collect their artifacts, and chart
 them all to unlock the epilogue.
@@ -23,13 +23,15 @@ Own,"* The New York Times, January 19, 1982):
 
 ## Playing
 
+Open the Field guide from the cover or the book button while exploring to review the controls and browse the artifacts you have collected.
+
 - **W A S D** / arrow keys to walk; **E** or the on-screen button to visit a site
-- **Drag** (mouse, or right thumb on touch screens) to look around; left thumb is the walk joystick; **scroll** to bring the camera in or out
+- **Drag** or hold **J / L** to look around. **Scroll** or hold **+ / −** to bring the camera in or out. On touch screens, the left thumb walks and the right thumb looks around.
 - **M** (or the Chart View button) toggles a bird's-eye view of the whole island, in the spirit of the original 1982 map
 - **Tap** any pin or landmark, on the streets or from the chart, to read its story; a site is charted only on foot, standing at its marker
 - A **boat** lies at the landing on the tip of the Battery, where the walk begins: board it from the end of the stage (**E**, or the on-screen button) to cross to the Statue of Liberty, walk round her ramparts, and ride back
 - **Escape** closes an open card
-- The compass points to the nearest uncharted site; the Chart Key tracks progress
+- The compass names the nearest uncharted site and gives its distance in paces. Select a site in the Chart Key to follow its bearing on foot or see it traced on the chart. Select it again to return to the nearest uncharted site.
 - Charted sites are remembered between visits ("begin a new chart" on the
   title screen starts over); the ♪ button mutes the sound
 - Chart all six and the tide turns — watch for it, or skip with any key
@@ -37,7 +39,7 @@ Own,"* The New York Times, January 19, 1982):
 ## Landmarks
 
 Beyond the six Melville sites, the island carries the landmarks of his New
-York — everything shown stood by September 1891: the Statue of Liberty
+York in the late nineteenth century, including the Statue of Liberty
 (1886, her copper still brown; a steam launch crosses to Bedloe's Island
 from the Battery), Castle Williams on Governors Island, Castle
 Garden, City Hall (1812), Federal Hall with its Washington statue (1883),
@@ -50,26 +52,25 @@ you approach on foot, and all are labeled in the chart view.
 
 ## Tech
 
-- [Three.js](https://threejs.org/) (r160, loaded from CDN via an import map)
+- [Three.js](https://threejs.org/) r160 and its BufferGeometryUtils and RoomEnvironment add-ons are bundled in `vendor/three/` under the MIT license. EB Garamond and IM Fell English SC are served from `assets/fonts/` with their SIL Open Font Licenses. All game resources load from the static host.
 - Vanilla JS/HTML/CSS — **no build step, no dependencies to install**
-- The 1890 streetscape is procedural: brownstone/brick/cast-iron facades with
-  per-window variation are drawn to canvas textures (with bump maps) at load
-  time, and the whole city is merged into a handful of meshes for performance
+- Period storefronts share a texture atlas. Signs, stocked windows, masonry,
+  paving and sailcloth are drawn to canvas textures at load time.
 - The soundscape is procedural too: wind, harbor surf, the bell buoy, gulls,
   footsteps, the El's whistle, and the ships' horns are all synthesized with
-  the Web Audio API — no audio files are shipped
+  the Web Audio API. The bell buoy follows your camera in stereo as you turn.
 - Coal smoke from the locomotive and the steamers is a single `THREE.Points`
-  cloud (one draw call); the sun and clouds are canvas-textured sprites
+  cloud (one draw call). A wraparound cloud painting drifts over the harbor and takes on the colors of dusk.
 - The harbor's swell runs in the water's vertex shader, and the same wave is
   evaluated in JS so every hull rides it. The shader also pales the shallows
   along each shore (from a small baked distance-to-land texture), flecks the
   tallest crests, and lets each facet mirror the sky at glancing angles
-- Props are written one mesh at a time for readability and then baked: at the
-  end of load every fixed, single-colour mesh is folded into a few
-  vertex-coloured meshes, and each ship and the train into one or two, which
-  cuts draw calls by roughly two-thirds
-- Nothing is drawn behind the title card, and on a machine that cannot keep
-  up the canvas steps down its pixel ratio (and then its shadow map) on its own
+- Fixed scenery is batched by material and district so distant street detail
+  can leave the camera's view in groups. Animated vessels and the train retain
+  their own material batches.
+- After a brief shader warm-up, rendering idles on the cover. During sustained
+  low frame rates, the renderer can reduce pixel density, shadow detail and
+  water mesh density.
 - Progress is saved to `localStorage`, so the chart survives a reload
 
 ## Run locally

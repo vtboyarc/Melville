@@ -1,0 +1,226 @@
+/* The surveyor's key and pocket compass. Both stay legible over water and stone. */
+#chart-key {
+  --key-ink: #142e39;
+  --key-line: #d7cebb;
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  pointer-events: auto;
+  width: 240px;
+  max-height: calc(100% - 100px);
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--key-ink);
+  background: #f6f1e5;
+  border: 1px solid #ad8b55;
+  border-radius: 3px;
+  box-shadow: 0 4px 18px #142e392e;
+}
+#chart-key summary::-webkit-details-marker { display: none; }
+#chart-key summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 9px 13px;
+  font: 600 12px/1.1 system-ui, sans-serif;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: #f6f1e5;
+  background: #142e39;
+}
+#chart-key summary::before {
+  content: '';
+  width: 12px;
+  height: 10px;
+  border-block: 1px solid #c4a56e;
+  background: linear-gradient(#c4a56e, #c4a56e) center / 100% 1px no-repeat;
+}
+#chart-key summary::after, #chart-key:not([open]) summary::after {
+  content: '';
+  height: 6px;
+  width: 6px;
+  margin: 1px 1px 0 auto;
+  border: solid #c4a56e;
+  border-width: 0 1px 1px 0;
+  transform: rotate(225deg);
+}
+#chart-key:not([open]) summary::after { transform: translateY(-2px) rotate(45deg); }
+#chart-key summary:focus-visible, #key-list button:focus-visible {
+  outline: 2px solid #ad8b55;
+  outline-offset: -3px;
+}
+.key-instruction, #chart-key .key-note {
+  font: 15px/1.25 'EB Garamond', Georgia, serif;
+  color: #46585c;
+  padding: 9px 13px;
+  margin: 0;
+}
+#chart-key .key-note {
+  font-size: 13px;
+  font-style: italic;
+  border-top: 1px solid var(--key-line);
+}
+#key-list { margin: 0; padding: 0; list-style: none; }
+#key-list li { display: block; padding: 0; border-top: 1px solid var(--key-line); }
+#key-list button {
+  width: 100%;
+  min-height: 41px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 6px 13px;
+  color: var(--key-ink);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  text-align: left;
+  font: 600 16px/1.13 'EB Garamond', Georgia, serif;
+  text-transform: none;
+  letter-spacing: normal;
+  transform: none;
+}
+#key-list button:hover { background: #eae4d4; }
+#key-list li.selected button { background: #e8e6d9; box-shadow: inset 3px 0 #984333; }
+#key-list li .knum {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #984333;
+  border: 1px solid #b89277;
+  background: transparent;
+  font: 500 12px Georgia, serif;
+  width: 22px;
+  height: 22px;
+  transform: none;
+}
+#key-list li.done .knum { background: #284652; border-color: #284652; color: #f6f1e5; }
+.key-place small {
+  display: block;
+  margin-top: 2px;
+  font: 13px/1.1 'EB Garamond', Georgia, serif;
+  color: #546365;
+}
+.key-state { margin-left: auto; color: #984333; font: 14px system-ui, sans-serif; }
+li.done .key-state::after { content: '✓'; color: #395764; }
+li.selected .key-state::after { content: '◆'; color: #984333; font-size: 11px; }
+#chart-bearing {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 2px;
+  background: repeating-linear-gradient(to right, #943c2f 0 6px, transparent 6px 10px);
+  filter: drop-shadow(0 0 1px #fff4d8);
+  transform-origin: left center;
+  pointer-events: none;
+}
+#compass {
+  position: absolute;
+  bottom: 18px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: 230px;
+  height: auto;
+  padding: 7px 12px 7px 7px;
+  border: 1px solid #a98f66;
+  border-radius: 3px;
+  color: #f6f1e5;
+  background: #142e39f7;
+  box-shadow: 0 4px 16px #142e3930;
+  pointer-events: auto;
+}
+.compass-dial {
+  width: 39px;
+  height: 39px;
+  flex: none;
+  border: 1px solid #bfa273;
+  border-radius: 50%;
+  position: relative;
+  background: repeating-conic-gradient(from -1deg, #ba9f6e 0 2deg, transparent 2deg 45deg);
+}
+.compass-dial::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: #142e39;
+}
+#compass-arrow { position: absolute; inset: 0; }
+#compass-arrow::before, #compass-arrow::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+}
+#compass-arrow::before {
+  top: auto;
+  bottom: 50%;
+  border-top-width: 0;
+  border-bottom: 14px solid #e3b67a;
+}
+#compass-arrow::after {
+  top: 50%;
+  border-bottom-width: 0;
+  border-top: 12px solid #70848a;
+}
+#compass.compass-done #compass-arrow { animation: compass-idle 16s linear infinite; }
+#compass.compass-done #compass-arrow::before { border-bottom-color: #e5c472; }
+@keyframes compass-idle { to { transform: rotate(360deg); } }
+.compass-legend { min-width: 0; }
+#compass-mode {
+  display: block;
+  color: #e1c79b;
+  font: 600 9px/1.3 system-ui, sans-serif;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+#compass-name { display: block; margin-top: 2px; font: 17px/1.05 'EB Garamond', Georgia, serif; }
+@media (max-width: 700px) {
+  #chart-key { width: max-content; right: 10px; top: 60px; }
+  #chart-key[open] { width: min(240px, calc(100% - 20px)); z-index: 2; }
+  #chart-key summary { gap: 7px; padding: 8px 10px; font-size: 10px; }
+  #compass { top: 60px; left: 10px; right: auto; bottom: auto; max-width: calc(100% - 150px); }
+  .compass-dial { width: 34px; height: 34px; }
+  #compass-arrow::before { top: auto; border-bottom-width: 11px; }
+  #compass-arrow::after { border-top-width: 10px; }
+  #compass-name { font-size: 15px; }
+  #compass-mode { font-size: 8px; }
+}
+@media (max-height: 500px) {
+  #chart-key[open] { z-index: 2; }
+  #key-list button { padding-block: 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #compass.compass-done #compass-arrow { animation: none; }
+}
+
+#chart-labels .chart-label {
+  padding: 1px 5px;
+  border: 1px solid #796b4e64;
+  border-radius: 2px;
+  background: #f6f1e5e8;
+  font: 500 13px/1.16 'EB Garamond', Georgia, serif;
+  letter-spacing: .01em;
+  color: #213945;
+  text-shadow: none;
+}
+#chart-labels .chart-label:hover, #chart-labels .chart-label:focus-visible {
+  background: #fffbef;
+  border-color: #984333;
+  color: #823927;
+}
+@media (max-width: 700px), (max-height: 500px) {
+  #chart-labels .chart-label { font-size: 12px; }
+}

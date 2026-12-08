@@ -75,6 +75,7 @@ CLEAR_CIRCLES.push({ x: -1.5, z: 57, r: 5 });    // Western Union Building
 CLEAR_CIRCLES.push({ x: 19, z: -4, r: 6 });      // Cooper Union
 CLEAR_CIRCLES.push({ x: -17, z: -76, r: 7 });    // Fifth Avenue Hotel
 const CLEAR_RECTS = [
+  { x0: -15.2, x1: 6.5, z0: 80, z1: 96 }, // the Battery green and its walk to the landing
   { x0: -15, x1: 7, z0: -93, z1: -80 },   // Madison Square Garden block
   { x0: -12, x1: 10, z0: -80, z1: -68 },  // Madison Square Park
   { x0: -11, x1: 7, z0: -45, z1: -35 },   // Union Square
@@ -124,32 +125,116 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
-// hazy late-afternoon sky, the kind of light in old albumen photographs.
-// warmth slides the same gradient toward the golden dusk of the finale.
-const SKY_STOPS = [0, 0.5, 0.75, 1];
-const SKY_DAY = ['#93aabd', '#c3c8bb', '#e3d8be', '#ecdfc4'];
-const SKY_DUSK = ['#8d7d93', '#c98e5f', '#e8c193', '#ecd3a6'];
-const [skyCanvas, skyCtx] = canvas2d(16, 256);
-const skyTex = new THREE.CanvasTexture(skyCanvas);
-skyTex.colorSpace = THREE.SRGBColorSpace;
-scene.background = skyTex;
+// Watercolour mottling and fine, dry strokes break up the broad lawns.
+const grassMat = (() => {
+  const [cv, ctx] = canvas2d(256, 256);
+  ctx.fillStyle = '#9da47a';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 160; i++) {
+    const x = rnd(0, 256), y = rnd(0, 256), r = rnd(8, 35);
+    const tint = ctx.createRadialGradient(x, y, 0, x, y, r);
+    tint.addColorStop(0, i % 2 ? 'rgba(79,102,76,0.22)' : 'rgba(219,194,135,0.26)');
+    tint.addColorStop(1, 'rgba(160,161,124,0)');
+    ctx.fillStyle = tint;
+    ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  for (let i = 0; i < 2500; i++) {
+    ctx.fillStyle = i % 2 ? 'rgba(45,65,40,0.22)' : 'rgba(244,224,160,0.27)';
+    ctx.fillRect(rnd(0, 256), rnd(0, 256), rnd(0.6, 2.5), 0.8);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return new THREE.MeshLambertMaterial({ map: tex });
+})();
 
-function lerpHexCss(a, b, t) {
-  const ca = parseInt(a.slice(1), 16), cb = parseInt(b.slice(1), 16);
-  const ch = (sh) => Math.round(((ca >> sh) & 255) + (((cb >> sh) & 255) - ((ca >> sh) & 255)) * t);
-  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+// A painted sky that holds its bearing when the walker looks up or turns.
+// Two channels carry cloud density and the sunlit edges of the same clouds.
+// Bake the noise once so low-end devices need only one sample per sky pixel.
+function makeCloudMap() {
+  const w = 1024, h = 256;
+  const [cv, ctx] = canvas2d(w, h);
+  let seed = 1851;
+  for (const [cols, rows, opacity] of [[24, 9, 1], [48, 18, 0.37], [96, 36, 0.25], [192, 72, 0.16]]) {
+    const [tile, tc] = canvas2d(cols + 2, rows);
+    const pixels = tc.createImageData(cols + 2, rows);
+    for (let y = 0; y < rows; y++) {
+      for (let x = 1; x <= cols; x++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const n = seed >>> 24, i = (y * (cols + 2) + x) * 4;
+        pixels.data.set([n, n, n, 255], i);
+      }
+      // Wrap the two interpolation neighbours around the panorama's seam.
+      const row = y * (cols + 2) * 4;
+      pixels.data.copyWithin(row, row + cols * 4, row + cols * 4 + 4);
+      pixels.data.copyWithin(row + (cols + 1) * 4, row + 4, row + 8);
+    }
+    tc.putImageData(pixels, 0, 0);
+    ctx.globalAlpha = opacity;
+    ctx.drawImage(tile, -w / cols, 0, w + 2 * w / cols, h);
+  }
+  const field = ctx.getImageData(0, 0, w, h);
+  const cloud = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const neighbour = (Math.max(0, y - 4) * w + (x + 3) % w) * 4;
+      cloud.data[i] = field.data[i];
+      cloud.data[i + 1] = 135 + (field.data[i] - field.data[neighbour]) * 3;
+      cloud.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(cloud, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
 }
 
+const skyUniforms = {
+  clouds: { value: makeCloudMap() }, drift: { value: 0 },
+  zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() },
+  cloudShade: { value: new THREE.Color() }, cloudLight: { value: new THREE.Color() },
+};
+const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), new THREE.ShaderMaterial({
+  uniforms: skyUniforms, side: THREE.BackSide, depthWrite: false,
+  vertexShader: `
+    varying vec2 skyUv;
+    varying float height;
+    void main() {
+      skyUv = uv;
+      height = normalize(position).y;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+    }`,
+  fragmentShader: `
+    uniform sampler2D clouds;
+    uniform float drift;
+    uniform vec3 zenith, horizon, cloudShade, cloudLight;
+    varying vec2 skyUv;
+    varying float height;
+    void main() {
+      float altitude = max(height, 0.);
+      vec3 air = mix(horizon, zenith, smoothstep(0., 0.87, pow(altitude, 0.69)));
+      vec2 cloud = texture2D(clouds, vec2(skyUv.x + drift, sqrt(altitude))).rg;
+      float opacity = smoothstep(0.46, 0.69, cloud.r) * smoothstep(0.012, 0.19, altitude);
+      opacity *= 1. - smoothstep(0.8, 1., altitude);
+      vec3 litCloud = mix(cloudShade, cloudLight, smoothstep(0.27, 0.72, cloud.g));
+      gl_FragColor = vec4(mix(air, litCloud, opacity * 0.86), 1.);
+      #include <colorspace_fragment>
+    }`,
+}));
+sky.renderOrder = -100;
+sky.frustumCulled = false;
+scene.add(sky);
+
+const SKY_DAY = [0x6692a7, 0xeedcbb, 0xc0c7c2, 0xfff3d8].map(c => new THREE.Color(c));
+const SKY_DUSK = [0x69667f, 0xf0bf88, 0xab8e92, 0xffdcaa].map(c => new THREE.Color(c));
 function setSky(warmth) {
-  const g = skyCtx.createLinearGradient(0, 0, 0, 256);
-  SKY_STOPS.forEach((s, i) => g.addColorStop(s, lerpHexCss(SKY_DAY[i], SKY_DUSK[i], warmth)));
-  skyCtx.fillStyle = g;
-  skyCtx.fillRect(0, 0, 16, 256);
-  skyTex.needsUpdate = true;
+  [skyUniforms.zenith, skyUniforms.horizon, skyUniforms.cloudShade, skyUniforms.cloudLight]
+    .forEach((u, i) => u.value.lerpColors(SKY_DAY[i], SKY_DUSK[i], warmth));
 }
 setSky(0);
-scene.fog = new THREE.Fog(0xe0d7be, 130, 320);
-const FOG_VIEWS = { street: { near: 130, far: 320 }, chart: { near: 600, far: 1300 } };
+scene.fog = new THREE.Fog(0xe2d4b7, 110, 300);
+const FOG_VIEWS = { street: { near: 110, far: 300 }, chart: { near: 600, far: 1300 } };
 
 // Image-based environment so window glass and water pick up reflections.
 try {
@@ -174,16 +259,16 @@ const lookTarget = new THREE.Vector3(START.x, 1.7, START.z); // smoothed camera 
 // the frame, and a little off her bearing, so that she stands to one side
 // of the title and the opening note rather than behind them (by a share
 // of the view's width, which on an upright phone is not much).
-const OPENING_HEIGHT = 2.4;
+const OPENING_HEIGHT = 2.1;
 const OPENING_YAW = Math.atan2(START.x - LIBERTY.x, START.z - LIBERTY.z)
   - 0.45 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect);
 const OPENING_CAM = { x: START.x + Math.sin(OPENING_YAW) * cam.dist, z: START.z + Math.cos(OPENING_YAW) * cam.dist };
 const occluders = []; // meshes the camera should not clip through
 
-const hemi = new THREE.HemisphereLight(0xd5e0e8, 0xb09a78, 1.15);
+const hemi = new THREE.HemisphereLight(0xdae5ea, 0xc6b59c, 1.32);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffe0ac, 2.6);
-const SUN_OFFSET = new THREE.Vector3(70, 100, 45); // from whatever the light is aimed at, up to the light
+const SUN_OFFSET = new THREE.Vector3(-28, 72, 88); // from whatever the light is aimed at, up to the light
 sun.position.copy(SUN_OFFSET);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -439,19 +524,32 @@ const shoreField = (() => {
 
 // uSkyTint is the sky the water mirrors where it is seen at a glancing
 // angle; it warms with the dusk of the finale (see applyDusk).
-const WATER_SKY_DAY = new THREE.Color(0xb7c4c8), WATER_SKY_DUSK = new THREE.Color(0xe6b98a);
+const WATER_SKY_DAY = new THREE.Color(0xa7bcc0), WATER_SKY_DUSK = new THREE.Color(0xe6b98a);
 const waterUniforms = {
   uTime: { value: 0 },
   uShore: { value: shoreField.tex },
   uShoreOrigin: { value: shoreField.origin },
   uShoreSize: { value: shoreField.size },
-  uShallow: { value: new THREE.Color(0x86aa9c) },
+  uShallow: { value: new THREE.Color(0x72a391) },
   uSkyTint: { value: WATER_SKY_DAY.clone() },
 };
-const waterGeo = new THREE.PlaneGeometry(600, 640, 240, 256);
+// Retain a 2.5-unit wave grid wherever the walker and vessels can reach.
+// Out toward the horizon the cells broaden, saving two thirds of the water
+// triangles without changing the swell beside the landings.
+const waterGeo = new THREE.PlaneGeometry(320, 390, 128, 156);
 waterGeo.rotateX(-Math.PI / 2);
+function spreadWaterGrid(value, inner, edge, extent) {
+  const extra = Math.max(0, (Math.abs(value) - inner) / (edge - inner));
+  return value + Math.sign(value) * (extent - edge) * extra * extra;
+}
+const waterVertices = waterGeo.getAttribute('position');
+for (let i = 0; i < waterVertices.count; i++) {
+  waterVertices.setX(i, spreadWaterGrid(waterVertices.getX(i), 85, 160, 300));
+  waterVertices.setZ(i, spreadWaterGrid(waterVertices.getZ(i), 140, 195, 320));
+}
+waterGeo.computeBoundingSphere();
 const waterMat = new THREE.MeshStandardMaterial({
-  color: 0x456f74, // the grey-green of the harbor, not a swimming pool
+  color: 0x315f68, // the grey-green of the harbor, not a swimming pool
   roughness: 0.3,
   metalness: 0.05,
   flatShading: true, // normals come from screen derivatives, so displacement needs no recompute
@@ -465,6 +563,7 @@ waterMat.onBeforeCompile = (shader) => {
       uniform vec2 uShoreOrigin;
       uniform vec2 uShoreSize;
       varying float vCrest;
+      varying vec2 vWaterXZ;
       varying vec2 vShoreUv;`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>
       float wave = sin(transformed.x * 0.09 + uTime * 0.9) * cos(transformed.z * 0.07 + uTime * 0.7) * 0.42
@@ -472,13 +571,16 @@ waterMat.onBeforeCompile = (shader) => {
                  + sin(transformed.x * 0.41 + transformed.z * 0.37 + uTime * 2.1) * 0.07;
       transformed.y += wave;
       vCrest = wave / 0.65;
+      vWaterXZ = transformed.xz;
       vShoreUv = ((modelMatrix * vec4(transformed, 1.0)).xz - uShoreOrigin) / uShoreSize;`);
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
+      uniform float uTime;
       uniform sampler2D uShore;
       uniform vec3 uShallow;
       uniform vec3 uSkyTint;
       varying float vCrest;
+      varying vec2 vWaterXZ;
       varying vec2 vShoreUv;`)
     // the shallows along every shore run paler and greener; crests run
     // paler and troughs deeper, so the swell reads even where the light is
@@ -486,7 +588,14 @@ waterMat.onBeforeCompile = (shader) => {
     .replace('#include <color_fragment>', `#include <color_fragment>
       float shoal = 1.0 - texture2D(uShore, vShoreUv).r;
       diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, shoal * shoal * 0.62);
-      diffuseColor.rgb *= 0.9 + 0.16 * vCrest;
+      // Wind combs the crests into short, broken threads. Fade fine detail
+      // with viewing distance to keep the bird's-eye chart free of shimmer.
+      float detail = 1.0 - smoothstep(22.0, 95.0, length(vViewPosition));
+      float chop = sin(vWaterXZ.y * 4.7 + vWaterXZ.x * 0.8 + uTime * 1.8
+                       + sin(vWaterXZ.x * 1.9 + uTime * 0.7));
+      float gleam = smoothstep(0.78, 0.98, chop) * smoothstep(0.0, 0.55, vCrest);
+      diffuseColor.rgb *= 0.83 + 0.22 * vCrest + 0.055 * detail * chop;
+      diffuseColor.rgb += vec3(0.14, 0.16, 0.13) * gleam * detail;
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.9, 0.84), smoothstep(0.8, 1.0, vCrest) * 0.4);`)
     // seen at a glancing angle water is a mirror: each facet takes on the
     // sky by how far it tilts away from the eye, so the harbor deepens at
@@ -561,14 +670,57 @@ function landSlab(r, h, y) {
 }
 landSlab(OUTER_LAND.jersey, 2, -0.9);
 landSlab(OUTER_LAND.brooklyn, 2, -0.9);
-// A modest skyline hint on each far shore.
-for (let i = 0; i < 14; i++) {
-  const zb = -110 + i * 13 + Math.random() * 5;
-  box(3 + Math.random() * 3, 2 + Math.random() * 4, 3 + Math.random() * 3, COLORS.outerLand, -69 + Math.random() * 4, 1.2, zb, scene, false);
+// The far western shore continues beyond the edges of the street chart.
+// Three low ridges make the harbor horizon visible through the salt haze.
+{
+  const shore = [[-179,29], [-167,51], [-157,67], [-149,83], [-151,97],
+    [-140,116], [-144,136], [-130,151], [-118,169], [-119,191],
+    [-107,209], [-99,223], [-93,244], [-80,265]];
+  const positions = [], colors = [], indices = [];
+  const shades = [0x778b82, 0x84988a, 0x99a69a, 0xa5b0a4].map(c => new THREE.Color(c));
+  for (let i = 0; i < shore.length; i++) {
+    const [x, z] = shore[i];
+    for (let j = 0; j < shades.length; j++) {
+      const y = j === 0 ? -1.6 : 2.8 + j * 1.6 + 1.8 * Math.sin(i * 1.4 + j) + 2.1 * Math.cos(i * 0.61 - j);
+      positions.push(x - [0, 10, 27, 55][j], y, z);
+      colors.push(...shades[j].toArray());
+      if (i && j) {
+        const n = i * shades.length + j;
+        indices.push(n - 5, n - 4, n, n - 5, n, n - 1);
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 }
-for (let i = 0; i < 12; i++) {
-  const zb = -18 + i * 11 + Math.random() * 5;
-  box(3 + Math.random() * 3, 2 + Math.random() * 4, 3 + Math.random() * 3, COLORS.outerLand, 61 + Math.random() * 4, 1.2, zb, scene, false);
+
+// Long brick stores and sail lofts line the working waterfront across the
+// rivers. Their gables, doors, stacks and loading booms read in silhouette.
+const storeColors = [0x99765e, 0xa78a74, 0x8d7267, 0xb39e80];
+for (const [shore, face, count] of [[OUTER_LAND.jersey, 1, 16], [OUTER_LAND.brooklyn, -1, 14]]) {
+  const quay = face > 0 ? shore.x1 : shore.x0;
+  const x = quay - face * 4;
+  for (let i = 0; i < count; i++) {
+    const z = shore.z0 + 7 + i * (shore.z1 - shore.z0 - 14) / (count - 1);
+    const width = 4.6 + (i * 7 % 4), height = 2.5 + (i * 3 % 5) * 0.6;
+    box(6, height, width, storeColors[i % storeColors.length], x, height / 2, z, scene, false);
+    for (const side of [-1, 1]) {
+      const roof = box(6.5, 0.18, width * 0.56, 0x626765, x, height + width * 0.08, z + side * width / 4, scene, false);
+      roof.rotation.x = side * 0.32;
+    }
+    for (const offset of [-0.28, 0, 0.28]) {
+      box(0.08, 1.3, 0.67, 0x514a42, x + face * 3, height - 0.94, z + width * offset, scene, false);
+    }
+    if (i % 3 === 1) {
+      box(0.75, height + 4, 0.8, 0x705f54, x - face * 1.7, height / 2 + 2, z + width / 4, scene, false);
+      const foot = new THREE.Vector3(quay, 0, z - width * 0.57);
+      cylBetween(foot, foot.clone().add(new THREE.Vector3(0, 6, 0)), 0.12, COLORS.woodDark);
+      cylBetween(foot.clone().setY(1.5), foot.clone().add(new THREE.Vector3(2.8 * face, 4.4, 0)), 0.11, COLORS.woodDark);
+    }
+  }
 }
 
 waterLabel('HUDSON RIVER', -58, 8, -Math.PI / 2);
@@ -1405,6 +1557,64 @@ function landmarkInfo(name, year, blurb, x, z, labelY, { range = 34, w = 8, h = 
   tapTargets.push(hit);
 }
 
+// Coursed sandstone wraps the curved fronts of the old harbor forts.
+// The small, deep gun ports and the landing depot's tall windows give
+// their round walls quite different faces from across the water.
+function fortWall(radius, height, depot = false) {
+  const bays = 16, width = 1024;
+  const [canvas, ctx] = canvas2d(width, 256);
+  ctx.scale(width / (bays * 128), 1);
+  const stones = depot
+    ? ['#a77758', '#ad8063', '#b18466', '#a57a5c', '#ad7c5d']
+    : ['#a48770', '#ad8c73', '#9f806b', '#ae9179', '#ac8670'];
+  ctx.fillStyle = depot ? '#765a4d' : '#736256';
+  ctx.fillRect(0, 0, bays * 128, 256);
+  for (let row = 0; row < 16; row++) {
+    for (let col = -1; col < bays * 4; col++) {
+      const x = col * 32 + (row % 2) * 16;
+      ctx.fillStyle = stones[(row * 7 + (col + 16) % 16 * 3) % stones.length];
+      ctx.fillRect(x + 1, row * 16 + 1, 31, 15);
+    }
+  }
+  for (let bay = 0; bay < bays; bay++) {
+    const x = bay * 128 + 64;
+    for (const y of depot ? [120] : [56, 134, 209]) {
+      const gateway = bay === 3 && (depot || y === 209);
+      const r = gateway ? 41 : depot ? 28 : 18;
+      const h = gateway ? 256 - y : depot ? 79 : 19;
+      ctx.beginPath();
+      ctx.arc(x, y, r, Math.PI, 2 * Math.PI);
+      ctx.lineTo(x + r, y + h);
+      ctx.lineTo(x - r, y + h);
+      ctx.closePath();
+      ctx.fillStyle = depot ? '#35494a' : '#423b36';
+      ctx.fill();
+      ctx.strokeStyle = depot ? '#dac2a0' : '#ceb397';
+      ctx.lineWidth = depot ? 6 : 4;
+      ctx.stroke();
+      if (gateway) {
+        ctx.fillStyle = '#423a30';
+        ctx.fillRect(x - r + 3, y + 4, r * 2 - 6, h);
+        ctx.fillStyle = '#8a7560';
+        ctx.fillRect(x - 1, y + 4, 2, h);
+      } else if (depot) {
+        ctx.fillStyle = '#bdad92';
+        ctx.fillRect(x - 2, y - r, 4, h + r);
+        ctx.fillRect(x - r, y, 2 * r, 4);
+        ctx.fillRect(x - r, y + 35, 2 * r, 4);
+      }
+    }
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+  return new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, height, 32, 1, true),
+    new THREE.MeshLambertMaterial({ map })
+  );
+}
+
 // The Statue of Liberty (1886) — five years old, her copper still brown.
 {
   const lx = LIBERTY.x, lz = LIBERTY.z;
@@ -1424,61 +1634,121 @@ function landmarkInfo(name, year, blurb, x, z, labelY, { range = 34, w = 8, h = 
   scene.add(star);
   roundColliders.push({ x: lx, z: lz, r: 6.4 }); // the walk goes round the ramparts
   parkGreen(new THREE.CircleGeometry(8.3, 28), lx, lz); // on a collar of lawn
-  // stepped granite pedestal
-  box(5.4, 1.3, 5.4, 0xa89c85, lx, 2.85, lz);
-  const ped = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 3.1, 7.6, 4), lambert(0xb9ad97));
+  // The observation gallery is recessed between two projecting cornices.
+  box(5.7, 1.3, 5.7, 0xa89c85, lx, 2.85, lz);
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 3.7, 6.1, 4), lambert(0xbcad96));
   ped.rotation.y = Math.PI / 4;
-  ped.position.set(lx, 7.3, lz);
+  ped.position.set(lx, 6.55, lz);
   ped.castShadow = true;
   scene.add(ped);
   occluders.push(star, ped);
-  box(4.5, 0.7, 4.5, 0xcabfa6, lx, 11.4, lz); // cornice
-  box(3.2, 1.5, 3.2, 0xb3a78f, lx, 12.4, lz); // statue plinth
+  box(5.55, 0.3, 5.55, 0xd1c2a9, lx, 3.65, lz);
+  box(5.0, 0.35, 5.0, 0xd1c2a9, lx, 9.55, lz);
+  box(3.85, 1.55, 3.85, 0x655f53, lx, 10.42, lz);
+  for (const side of [-1, 1]) {
+    for (const offset of [-1.98, -0.66, 0.66, 1.98]) {
+      box(0.38, 1.5, 0.38, 0xc2b6a0, lx + offset, 10.43, lz + side * 1.98);
+      if (Math.abs(offset) < 1) {
+        box(0.38, 1.5, 0.38, 0xc2b6a0, lx + side * 1.98, 10.43, lz + offset);
+      }
+    }
+  }
+  box(4.9, 0.45, 4.9, 0xd1c2a9, lx, 11.36, lz);
+  box(4.42, 0.32, 4.42, 0xa89d86, lx, 11.7, lz);
+  box(4.05, 1.3, 4.05, 0xb7a88f, lx, 12.5, lz);
 
-  // Liberty Enlightening the World, facing southeast toward the Narrows
+  // Model the copper sheet as a folded surface. The ridges spiral over the
+  // hip and straighten out toward the hem where the heavy fabric drops.
   const fig = new THREE.Group();
-  const copper = new THREE.MeshStandardMaterial({ color: 0x7a5b46, roughness: 0.55, metalness: 0.35, envMapIntensity: 1.1 });
-  const gold = new THREE.MeshStandardMaterial({ color: COLORS.gold, roughness: 0.25, metalness: 0.85, emissive: 0x3a2c08 });
+  const copper = new THREE.MeshStandardMaterial({ color: 0x88654e, roughness: 0.69, metalness: 0.32, envMapIntensity: 0.8 });
   const part = (geo, x, y, z, rx = 0, rz = 0) => {
     const m = new THREE.Mesh(geo, copper);
     m.position.set(x, y, z);
-    m.rotation.x = rx;
-    m.rotation.z = rz;
+    m.rotation.set(rx, 0, rz);
     m.castShadow = true;
     fig.add(m);
     return m;
   };
-  part(new THREE.CylinderGeometry(1.55, 2.75, 7.4, 16), 0, 3.7, 0);              // flowing robe
-  part(new THREE.CylinderGeometry(1.7, 2.2, 2.2, 16), 0.18, 5.2, 0.2, 0.06, 0.05); // drape fold
-  part(new THREE.CylinderGeometry(1.0, 1.6, 4.0, 14), 0, 9.2, 0);                // torso
-  const shoulders = part(new THREE.SphereGeometry(1.12, 12, 10), 0, 11.15, 0);
-  shoulders.scale.set(1.35, 0.75, 0.85);
-  part(new THREE.SphereGeometry(0.78, 12, 10), 0, 12.45, 0);                     // head
-  const band = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.1, 8, 16), copper); // diadem band
-  band.position.set(0, 12.8, 0);
-  band.rotation.x = Math.PI / 2.4;
-  fig.add(band);
-  for (let i = 0; i < 7; i++) { // crown rays fanned ear to ear
-    const a = (i / 6) * Math.PI;
-    const ray = part(new THREE.ConeGeometry(0.13, 1.35, 6), Math.cos(a) * 0.95, 12.9 + Math.sin(a) * 0.8, -0.1);
-    ray.rotation.z = a - Math.PI / 2;
+  const outline = [
+    [0.05, 1.95], [0.24, 2.02], [1.1, 1.94], [3.2, 1.8],
+    [5.3, 1.57], [6.6, 1.48], [7.7, 1.25], [8.2, 1.16],
+    [9.25, 1.38], [10.4, 1.48], [10.95, 1.25], [11.23, 0.8],
+  ];
+  const robe = new THREE.LatheGeometry(outline.map(([y, r]) => new THREE.Vector2(r, y)), 72);
+  const vertices = robe.attributes.position;
+  for (let i = 0; i < vertices.count; i++) {
+    const x = vertices.getX(i), y = vertices.getY(i), z = vertices.getZ(i);
+    const a = Math.atan2(x, z);
+    const fold = Math.cos(12 * a + y * (0.18 + 0.05 * y));
+    const shoulder = Math.max(0, (y - 7) / 4.3);
+    vertices.setXYZ(i, x * (1 + 0.085 * fold) - 0.16 * Math.sin(y / 3),
+      y + shoulder * (0.32 * Math.sin(a) + 0.15 * Math.cos(2 * a)),
+      z * (0.81 + 0.075 * fold) + 0.27 * Math.sin(y / 5));
   }
-  // left arm cradling the tablet — JULY IV MDCCLXXVI
-  part(new THREE.CylinderGeometry(0.3, 0.42, 2.6, 8), -1.15, 10.3, 0.5, 0.35, 0.8);
-  const tablet = part(new THREE.BoxGeometry(1.15, 2.0, 0.34), -1.5, 10.6, 0.75, 0.18, 0.22);
-  tablet.castShadow = true;
-  // raised right arm with flared sleeve, torch, and gilded flame
-  part(new THREE.ConeGeometry(0.85, 1.9, 10), 1.15, 11.7, 0.15, 0, -0.33);       // sleeve flares from the shoulder
-  part(new THREE.CylinderGeometry(0.26, 0.4, 4.6, 10), 1.75, 13.3, 0.25, 0.05, -0.33); // arm
-  part(new THREE.CylinderGeometry(0.13, 0.17, 1.4, 8), 2.5, 15.9, 0.35);         // torch handle
-  const balcony = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.09, 8, 14), copper);
-  balcony.position.set(2.5, 16.5, 0.35);
-  balcony.rotation.x = Math.PI / 2;
-  fig.add(balcony);
-  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.5, 9), gold);
-  flame.position.set(2.5, 17.5, 0.35);
-  flame.castShadow = true;
-  fig.add(flame);
+  robe.computeVertexNormals();
+  part(robe, 0, 0, 0);
+  // The mantle hangs in nested catenary folds over the front of the gown.
+  for (let i = 0; i < 4; i++) {
+    const a = new THREE.Vector3(-1.12 + i * 0.06, 10.95 - i * 0.42, 0.64);
+    const b = new THREE.Vector3(0.34, 8.72 - i * 0.56, 1.36);
+    const c = new THREE.Vector3(1.23, 8.94 - i * 0.4, 0.48);
+    const fold = new THREE.QuadraticBezierCurve3(a, b, c);
+    part(new THREE.TubeGeometry(fold, 12, 0.14 - i * 0.012, 5, false), 0, 0, 0);
+  }
+  const head = part(new THREE.SphereGeometry(0.76, 14, 12), 0.05, 12.16, 0.18);
+  head.scale.set(0.97, 1.24, 0.94);
+  part(new THREE.CylinderGeometry(0.4, 0.53, 0.91, 10), 0.02, 11.43, 0.18);
+  const nose = part(new THREE.ConeGeometry(0.23, 0.59, 5), 0.05, 12.1, 0.85, 0.19);
+  nose.scale.z = 1.28;
+  for (const side of [-1, 1]) {
+    const brow = part(new THREE.SphereGeometry(0.22, 7, 5), 0.05 + side * 0.27, 12.32, 0.78, 0, side * 0.09);
+    brow.scale.set(1.04, 0.38, 0.62);
+  }
+  const hair = part(new THREE.SphereGeometry(0.79, 16, 10), 0.04, 12.31, -0.02);
+  hair.scale.set(1, 1.12, 0.87);
+  const band = part(new THREE.CylinderGeometry(0.79, 0.82, 0.25, 18), 0.05, 12.62, 0.14, -0.12);
+  band.scale.z = 0.96;
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 6 - 0.5) * Math.PI * 1.56;
+    const dir = new THREE.Vector3(Math.sin(a), 0.53 + 0.15 * Math.cos(a), Math.cos(a)).normalize();
+    const ray = part(new THREE.ConeGeometry(0.17, 1.24, 6),
+      0.05 + Math.sin(a) * 0.67 + dir.x * 0.55, 12.66 + dir.y * 0.55,
+      0.14 + Math.cos(a) * 0.64 + dir.z * 0.55);
+    ray.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  }
+  // The bent left arm gathers the tablet against her side. The right arm
+  // emerges from an open sleeve and ends in the lantern's flared balcony.
+  part(new THREE.CylinderGeometry(0.44, 0.57, 2.2, 10), 1.25, 9.95, 0.37, 0.24, 0.23);
+  part(new THREE.CylinderGeometry(0.31, 0.43, 1.83, 10), 1.58, 9.64, 0.96, 0.71, -0.24);
+  const tablet = part(new THREE.BoxGeometry(1.25, 2.63, 0.44), 1.48, 10.45, 1.04, -0.18, -0.3);
+  tablet.rotation.y = -0.35;
+  const hand = part(new THREE.SphereGeometry(0.34, 10, 8), 1.58, 10.08, 1.47);
+  hand.scale.set(0.85, 1.24, 0.77);
+  part(new THREE.CylinderGeometry(0.8, 0.52, 1.72, 12), -1.15, 11.15, 0.3, 0.17, 0.41);
+  part(new THREE.CylinderGeometry(0.31, 0.46, 4.55, 12), -1.94, 13.76, 0.85, 0.18, 0.22);
+  part(new THREE.SphereGeometry(0.38, 10, 8), -2.43, 15.92, 1.26);
+  part(new THREE.CylinderGeometry(0.2, 0.16, 1.34, 10), -2.47, 15.97, 1.25);
+  part(new THREE.CylinderGeometry(0.65, 0.23, 0.48, 14), -2.47, 16.64, 1.25);
+  const balcony = part(new THREE.TorusGeometry(0.61, 0.065, 6, 18), -2.47, 17.12, 1.25, Math.PI / 2);
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4;
+    part(new THREE.CylinderGeometry(0.045, 0.045, 0.33, 5),
+      balcony.position.x + 0.6 * Math.cos(a), 17, balcony.position.z + 0.6 * Math.sin(a));
+  }
+  const flame = new THREE.LatheGeometry([
+    new THREE.Vector2(0.16, 0), new THREE.Vector2(0.4, 0.27), new THREE.Vector2(0.38, 0.65),
+    new THREE.Vector2(0.21, 1.06), new THREE.Vector2(0, 1.54),
+  ], 12);
+  for (let i = 0; i < flame.attributes.position.count; i++) {
+    const y = flame.attributes.position.getY(i);
+    flame.attributes.position.setX(i, flame.attributes.position.getX(i) + 0.27 * y * y - 0.15 * y);
+  }
+  flame.computeVertexNormals();
+  const lamp = new THREE.Mesh(flame, new THREE.MeshStandardMaterial({
+    color: 0xedb964, roughness: 0.45, metalness: 0.4, emissive: 0x6e380d,
+  }));
+  lamp.position.set(-2.47, 16.88, 1.25);
+  fig.add(lamp);
   fig.position.set(lx, 13.15, lz);
   fig.rotation.y = Math.PI / 4; // facing the harbor mouth
   scene.add(fig);
@@ -1492,11 +1762,30 @@ function landmarkInfo(name, year, blurb, x, z, labelY, { range = 34, w = 8, h = 
 
 // Governors Island with round Castle Williams (1811).
 {
-  landSlab(OUTER_LAND.governors, 1.6, -0.6);
-  const fort = new THREE.Mesh(new THREE.CylinderGeometry(4, 4.3, 4.2, 16), lambert(0xb08d6e));
-  fort.position.set(31, 2.3, 105);
+  const shore = extrudeLand([
+    [26.2, 104], [27.4, 101.7], [30.5, 100.6], [34.5, 101.6],
+    [37.7, 102.1], [39.5, 104.6], [39.1, 108.1], [36.4, 109.9],
+    [31.8, 110.3], [28.1, 109.3], [26.3, 107.1],
+  ], 0xadb094, 0xa3967f);
+  shore.position.y = 0.2;
+  tree(36.4, 106.7, 0.52);
+  tree(37.6, 104.9, 0.64);
+  const fort = fortWall(3.95, 4.15);
+  fort.position.set(31, 2.275, 105);
   fort.castShadow = true;
   scene.add(fort);
+  const rim = new THREE.Mesh(new THREE.RingGeometry(2.7, 4.04, 32), lambert(0xada28b));
+  rim.rotation.x = -Math.PI / 2;
+  rim.position.set(31, 4.35, 105);
+  const court = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 2.7, 4.15, 32, 1, true), lambert(0x826c59, { side: THREE.BackSide }));
+  court.position.copy(fort.position);
+  scene.add(rim, court);
+  const parapet = new THREE.Mesh(new THREE.LatheGeometry([
+    new THREE.Vector2(3.95, 0), new THREE.Vector2(3.99, 0.25),
+    new THREE.Vector2(3.78, 0.25), new THREE.Vector2(3.78, 0),
+  ], 32), lambert(0x9c8a73));
+  parapet.position.set(31, 4.35, 105);
+  scene.add(parapet);
   landmarkInfo('Governors Island', 1811,
     `Round Castle Williams (1811) guarded the harbor from Governors Island,
      an army post throughout Melville's lifetime, across the Buttermilk
@@ -1887,7 +2176,7 @@ for (const [wx, wz] of [[-13, -44], [13, -20], [-1, -64]]) {
 // a lawn: any flat geometry laid down in park green
 function parkGreen(geo, x, z) {
   geo.rotateX(-Math.PI / 2);
-  const m = new THREE.Mesh(geo, lambert(COLORS.park));
+  const m = new THREE.Mesh(geo, grassMat);
   m.receiveShadow = true;
   m.position.set(x, 0.1, z);
   scene.add(m);
@@ -1895,13 +2184,27 @@ function parkGreen(geo, x, z) {
 
 function tree(x, z, s = 1) {
   const g = new THREE.Group();
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * s, 0.2 * s, 1.1 * s, 5), lambert(COLORS.woodDark));
-  trunk.position.y = 0.55 * s;
-  const fol = new THREE.Mesh(new THREE.SphereGeometry(0.95 * s, 7, 6), new THREE.MeshLambertMaterial({ color: COLORS.parkTree, flatShading: true }));
-  fol.position.y = 1.7 * s;
-  fol.scale.y = 1.18;
-  trunk.castShadow = fol.castShadow = true;
-  g.add(trunk, fol);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.22, 2, 7), lambert(0x63523d));
+  trunk.position.y = 1;
+  trunk.castShadow = true;
+  g.add(trunk);
+  // Unequal boughs expose the sky through the crown. A little colour
+  // variation on each lobe keeps the rows of trees from looking identical.
+  const turn = x * 1.93 + z * 0.74;
+  for (let i = 0; i < 3; i++) {
+    const a = turn + i * 2.2;
+    const dx = Math.cos(a) * 0.64, dz = Math.sin(a) * 0.64;
+    const y = 2.2 + i * 0.32;
+    cylBetween(new THREE.Vector3(0, 1.05, 0), new THREE.Vector3(dx, y, dz), 0.085, 0x66573f, g);
+    const fol = new THREE.Mesh(new THREE.IcosahedronGeometry(0.96, 1),
+      lambert([0x728767, 0x81926b, 0x91a16e][i], { flatShading: true }));
+    fol.position.set(dx, y, dz);
+    fol.scale.set(1, 0.98 + i * 0.1, 0.91);
+    fol.rotation.y = a;
+    fol.castShadow = true;
+    g.add(fol);
+  }
+  g.scale.setScalar(s);
   g.position.set(x, 0, z);
   scene.add(g);
   addCollider(x, z, 0.4 * s, 0.4 * s, 0.25);
@@ -1916,26 +2219,47 @@ function tree(x, z, s = 1) {
     if (Math.hypot(tx - (-4), tz - (-73)) > 3.2) tree(tx, tz, 0.8 + Math.random() * 0.5);
   }
 }
-// Battery green
+// A gravel walk from Broadway divides the planted Battery green on the
+// way to the landing. Keep each lawn inside the taper of the shoreline.
 {
-  parkGreen(new THREE.CircleGeometry(7, 20), -2, 88);
-  for (let i = 0; i < 6; i++) {
-    const a = Math.random() * Math.PI * 2, r = 2.5 + Math.random() * 4;
-    const tx = -2 + Math.cos(a) * r, tz = 88 + Math.sin(a) * r;
-    // not on the birthplace marker, nor on the landing, nor anywhere between
-    // the opening camera and the statue it is looking at
-    const inShot = distToSegment(tx, tz, OPENING_CAM.x, OPENING_CAM.z, LIBERTY.x, LIBERTY.z) < 3;
-    if (Math.hypot(tx - 2, tz - 82) > 3 && tz < 92.4 && !inShot) tree(tx, tz, 0.7 + Math.random() * 0.5);
+  function batteryLawn(outline) {
+    const shape = new THREE.Shape(outline.map(([x, z]) => new THREE.Vector2(x, -z)));
+    const geo = new THREE.ShapeGeometry(shape);
+    const uv = geo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) + 14) / 22, (-uv.getY(i) - 77) / 18);
+    parkGreen(geo, 0, 0);
+  }
+  batteryLawn([[-13.5,86], [-8,82], [-2,81], [0.6,83], [-0.6,85], [-2.1,87.5],
+    [-2.8,90], [-2.9,93.7], [-7.7,91.6], [-12.6,89.4]]);
+  batteryLawn([[0,93.5], [0,90.5], [0.5,88.6], [1.8,85.8], [3.5,83.4], [5.6,83],
+    [4.2,86.6], [2.9,88.4], [1.3,92.3]]);
+  for (const [x, z, s] of [[-10.5,87.7,1.25], [-6.5,84.4,1.05], [-4.7,90.2,0.95], [3.5,85.1,0.94]]) {
+    const inShot = distToSegment(x, z, OPENING_CAM.x, OPENING_CAM.z, LIBERTY.x, LIBERTY.z) < 3;
+    if (!inShot) tree(x, z, s);
   }
 }
-// Castle Garden
+// Castle Garden's sandstone walls carried a broad, low roof while it
+// served as the landing depot. The last passengers landed here in 1890.
 {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.5, 5, 14), lambert(COLORS.stone));
-  m.position.set(CASTLE_GARDEN.x, 2.5, CASTLE_GARDEN.z);
-  m.castShadow = m.receiveShadow = true;
-  scene.add(m);
-  roundColliders.push({ x: CASTLE_GARDEN.x, z: CASTLE_GARDEN.z, r: 5 });
-  occluders.push(m);
+  const { x, z } = CASTLE_GARDEN;
+  const walls = fortWall(4.38, 3.75, true);
+  walls.position.set(x, 1.875, z);
+  walls.castShadow = walls.receiveShadow = true;
+  scene.add(walls);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(4.57, 1.75, 32), lambert(0x766c60));
+  roof.position.set(x, 4.62, z);
+  roof.castShadow = true;
+  scene.add(roof);
+  const eaves = new THREE.Mesh(new THREE.CylinderGeometry(4.58, 4.45, 0.22, 32), lambert(0xc4ac8c));
+  eaves.position.set(x, 3.7, z);
+  scene.add(eaves);
+  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.91, 0.94, 0.71, 12), lambert(0x675f51));
+  lantern.position.set(x, 5.38, z);
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(1.08, 0.55, 12), lambert(0x8c8270));
+  cap.position.set(x, 5.99, z);
+  scene.add(lantern, cap);
+  roundColliders.push({ x, z, r: 5 });
+  occluders.push(walls, roof);
 }
 
 /* ---------------- landmarks ---------------- */
@@ -2055,14 +2379,25 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
 /* ---------------- piers & ships ---------------- */
 
 function pier(cx, cz, alongX = true, len = 18, wide = 6) {
-  const deck = box(alongX ? len : wide, 0.3, alongX ? wide : len, COLORS.wood, cx, -0.03, cz);
-  deck.castShadow = true;
-  const n = Math.max(2, Math.round(len / 4.5) + 1); // a pair of piles every few paces
-  const along = len / 2 - 1, across = wide / 2 - 0.5;
+  // Lay weathered boards across the stringers. Each board has its own
+  // band of end grain and all four landings bake into the city's meshes.
+  box(alongX ? len : wide, 0.24, alongX ? wide : len, COLORS.woodDark, cx, -0.12, cz);
+  const plankColors = [0x9b7f5b, 0xb09870, 0xa68b65, 0x9e8565, 0xac9472];
+  const boards = Math.ceil(len / 0.46), pitch = len / boards;
+  for (let i = 0; i < boards; i++) {
+    const offset = (i + 0.5) * pitch - len / 2;
+    box(alongX ? pitch - 0.026 : wide, 0.11, alongX ? wide : pitch - 0.026,
+      plankColors[(i * 3 + Math.floor(i / 5)) % plankColors.length],
+      cx + (alongX ? offset : 0), 0.056, cz + (alongX ? 0 : offset));
+  }
+  const n = Math.max(2, Math.round(len / 4.5) + 1);
+  const along = len / 2 - 0.55, across = wide / 2 - 0.25;
   for (let i = 0; i < n; i++) {
     const t = (-1 + (2 * i) / (n - 1)) * along;
     for (const side of [-across, across]) {
-      box(0.5, 1.6, 0.5, COLORS.woodDark, cx + (alongX ? t : side), -0.6, cz + (alongX ? side : t), scene, false);
+      const x = cx + (alongX ? t : side), z = cz + (alongX ? side : t);
+      box(0.42, 1.85, 0.42, COLORS.woodDark, x, -0.55, z, scene, false);
+      box(0.46, 0.065, 0.46, 0x48443b, x, 0.27, z, scene, false);
     }
   }
 }
@@ -2253,6 +2588,8 @@ function steamShip(x, z, rotY = 0) {
   return g;
 }
 
+// A brig at anchor beyond the launch crossing gives the open harbor scale.
+sailShip(-91, 148, 0.88, -0.85);
 sailShip(-53, -26.5, 0.9, 0, { furled: true });   // moored at the customs pier
 sailShip(52.5, -85.8, 0.85, 0, { furled: true }); // moored at the East River pier
 // Ships under way. Each works one reach of water between two marks `a`
@@ -2312,7 +2649,37 @@ function steamLaunch() {
   band.position.set(0, LAUNCH_DECK + 2.95, 0.2);
   boiler.castShadow = funnel.castShadow = true;
   g.add(boiler, funnel, band);
-  box(2.3, 0.08, 3.6, 0xd8cdb2, 0, LAUNCH_DECK + 2.45, -2.5, g);                  // an awning over the benches aft
+  // A striped awning and a painted destination board identify the launch
+  // from either stage. Both stay with her when she swings for the return.
+  for (let i = 0; i < 9; i++) {
+    const dz = -4.16 + i * 0.414;
+    for (const side of [-1, 1]) {
+      const cloth = box(1.26, 0.055, 0.414, i % 2 ? 0xe2d3b1 : 0x8d5244,
+        side * 0.60, LAUNCH_DECK + 2.54, dz, g, false);
+      cloth.rotation.z = -side * 0.16;
+    }
+  }
+  const [sign, paint] = canvas2d(384, 56);
+  paint.fillStyle = '#193b38';
+  paint.fillRect(0, 0, sign.width, sign.height);
+  paint.strokeStyle = '#c5ad75';
+  paint.lineWidth = 2;
+  paint.strokeRect(4, 4, sign.width - 8, sign.height - 8);
+  paint.fillStyle = '#fff0cf';
+  paint.textBaseline = 'middle';
+  paint.textAlign = 'center';
+  paint.font = 'bold 32px Georgia, serif';
+  paint.fillText('BEDLOE’S ISLAND', 192, 30);
+  const boardMap = new THREE.CanvasTexture(sign);
+  boardMap.colorSpace = THREE.SRGBColorSpace;
+  boardMap.anisotropy = 4;
+  const boardMat = new THREE.MeshLambertMaterial({ map: boardMap });
+  for (const side of [-1, 1]) {
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(3.58, 0.51), boardMat);
+    board.rotation.y = side * Math.PI / 2;
+    board.position.set(side * 1.2, LAUNCH_DECK + 2.22, -2.5);
+    g.add(board);
+  }
   for (const sx of [-1.05, 1.05]) {
     box(0.4, 0.3, 3.2, 0x8a6f4d, sx * 0.76, LAUNCH_DECK + 0.2, -2.5, g, false);
     for (const sz of [-4.2, -0.8]) {
@@ -2409,13 +2776,28 @@ let whale, spout;
 // most of their time gliding, the way real gulls do.
 const gulls = [];
 {
-  const gullMat = new THREE.MeshBasicMaterial({ color: 0x3a352e, side: THREE.DoubleSide });
+  const bodyMat = lambert(0xe4e1cc);
+  const bodyGeo = new THREE.SphereGeometry(1, 7, 5).scale(0.13, 0.12, 0.35);
+  // The wrist sweeps forward and the black primaries trail behind it.
+  // Wing roots stay at the origin for the existing bank-and-flap motion.
+  const wingMat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  function wingGeometry(side) {
+    const geo = new THREE.BufferGeometry();
+    const outline = [[0, 0, 0.15], [0.56, 0.12, 0.19], [0.7, 0.12, 0.1],
+      [1.15, 0, -0.19], [0.68, 0.06, -0.12], [0, 0, -0.18]];
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(outline.flatMap(([x,y,z]) => [x * side, y, z]), 3));
+    const colours = [0xdddcca, 0xdbd9c7, 0x9ba09c, 0x39474a, 0x969d96, 0xb7b9ae];
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colours.flatMap(c => new THREE.Color(c).toArray()), 3));
+    const faces = [0, 1, 5, 1, 4, 5, 1, 2, 4, 2, 3, 4];
+    geo.setIndex(side < 0 ? faces.reverse() : faces);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  const leftWing = wingGeometry(-1), rightWing = wingGeometry(1);
   for (let i = 0; i < 5; i++) {
     const g = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.55), gullMat);
-    // wing roots at the origin so rotation.z flaps them up and down
-    const w1 = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 0.3).translate(-0.525, 0, 0).rotateX(-Math.PI / 2), gullMat);
-    const w2 = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 0.3).translate(0.525, 0, 0).rotateX(-Math.PI / 2), gullMat);
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    const w1 = new THREE.Mesh(leftWing, wingMat), w2 = new THREE.Mesh(rightWing, wingMat);
     g.add(body, w1, w2);
     scene.add(g);
     const h = 9 + Math.random() * 6;
@@ -2436,16 +2818,16 @@ const gulls = [];
 /* ---------------- atmosphere: sun, clouds, coal smoke ---------------- */
 
 // The pale veiled sun of an albumen print — a world-space billboard that
-// keeps its bearing as the walker moves. (The sky canvas itself is a
-// screen-fixed background, so the sun cannot live there.)
-const SUN_DIR_DAY = new THREE.Vector3(70, 62, 45).normalize();
-const SUN_DIR_DUSK = new THREE.Vector3(70, 30, 45).normalize();
+// keeps its bearing as the walker moves and sinks toward the harbor at dusk.
+const SUN_DIR_DAY = new THREE.Vector3(-28, 57, 88).normalize();
+const SUN_DIR_DUSK = new THREE.Vector3(-28, 24, 88).normalize();
 const sunDirCur = SUN_DIR_DAY.clone();
 const sunSprite = (() => {
   const [cv, c] = canvas2d(256, 256);
   const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
   g.addColorStop(0, 'rgba(255,248,225,1)');
-  g.addColorStop(0.12, 'rgba(255,243,210,0.9)');
+  g.addColorStop(0.075, 'rgba(255,249,228,1)');
+  g.addColorStop(0.086, 'rgba(255,237,184,0.62)');
   g.addColorStop(0.35, 'rgba(248,231,190,0.32)');
   g.addColorStop(1, 'rgba(248,231,190,0)');
   c.fillStyle = g;
@@ -2460,37 +2842,6 @@ const sunSprite = (() => {
   scene.add(sp);
   return sp;
 })();
-
-// A few slow clouds, ivory toward the fog so they read as harbor haze.
-const clouds = [];
-{
-  const cloudTexture = () => {
-    const [cv, c] = canvas2d(256, 128);
-    for (let i = 0; i < 9; i++) {
-      const x = 40 + Math.random() * 176, y = 48 + Math.random() * 38, r = 22 + Math.random() * 30;
-      const g = c.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(245,239,222,0.55)');
-      g.addColorStop(1, 'rgba(245,239,222,0)');
-      c.fillStyle = g;
-      c.fillRect(0, 0, 256, 128);
-    }
-    const tex = new THREE.CanvasTexture(cv);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-  const texes = [cloudTexture(), cloudTexture(), cloudTexture()];
-  for (let i = 0; i < 6; i++) {
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: texes[i % 3], transparent: true, depthWrite: false, fog: false, opacity: 0,
-    }));
-    const w = 70 + Math.random() * 60;
-    sp.scale.set(w, w * 0.42, 1);
-    sp.position.set(-260 + Math.random() * 520, 135 + Math.random() * 40, -180 + Math.random() * 320);
-    sp.renderOrder = -9;
-    scene.add(sp);
-    clouds.push({ sp, speed: 0.8 + Math.random() * 0.9, peak: 0.4 + Math.random() * 0.25 });
-  }
-}
 
 // A cloud of soft particles in one draw call: coal smoke over the harbor,
 // foam churned up behind the ships. Each system has its own tint, size,
@@ -2606,7 +2957,7 @@ const wakeSources = [...drifters, launch].map((d) => ({ ship: d, obj: d.obj, per
 // into a permanent golden hour. warmth runs 0 (day) to 1 (dusk).
 let duskW = 0;
 let lastSkyW = 0;
-const FOG_DAY = new THREE.Color(0xe0d7be), FOG_DUSK = new THREE.Color(0xdcb27e);
+const FOG_DAY = new THREE.Color(0xe2d4b7), FOG_DUSK = new THREE.Color(0xdcb27e);
 const SUNLIGHT_DAY = new THREE.Color(0xffe0ac), SUNLIGHT_DUSK = new THREE.Color(0xffb070);
 const SUNDISC_DAY = new THREE.Color(0xffffff), SUNDISC_DUSK = new THREE.Color(0xffc890);
 function applyDusk(w) {
@@ -2618,7 +2969,7 @@ function applyDusk(w) {
   scene.fog.color.lerpColors(FOG_DAY, FOG_DUSK, w);
   sun.color.lerpColors(SUNLIGHT_DAY, SUNLIGHT_DUSK, w);
   sun.intensity = 2.6 - 0.5 * w;
-  hemi.intensity = 1.15 - 0.2 * w;
+  hemi.intensity = 1.32 - 0.24 * w;
   renderer.toneMappingExposure = 1.08 + 0.06 * w;
   sunDirCur.lerpVectors(SUN_DIR_DAY, SUN_DIR_DUSK, w).normalize();
   sunSprite.material.color.lerpColors(SUNDISC_DAY, SUNDISC_DUSK, w);
@@ -2660,39 +3011,115 @@ const markers = SITES.map((site, i) => {
 /* ---------------- the man himself ---------------- */
 
 const player = new THREE.Group();
+const legL = new THREE.Group(), legR = new THREE.Group();
+const armL = new THREE.Group(), armR = new THREE.Group();
 {
-  const coat = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.8, 1.9, 10), lambert(0x33302c));
-  coat.position.y = 1.55;
-  coat.castShadow = true;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.48, 12, 10), lambert(0xd9b08c));
-  head.position.y = 2.95;
-  head.castShadow = true;
-  const beard = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), lambert(0xb9b3a8));
-  beard.position.set(0, 2.66, 0.26);
-  beard.scale.set(1, 1.05, 0.8);
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.72, 0.08, 14), lambert(0x26221d));
-  brim.position.y = 3.32;
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.55, 12), lambert(0x26221d));
-  top.position.y = 3.62;
-  player.add(coat, head, beard, brim, top);
+  const navy = 0x303942, lapel = 0x46505a, leather = 0x69452e, brass = 0xbf9956;
+  const part = (parent, geometry, color, x, y, z) => {
+    const mesh = new THREE.Mesh(geometry, lambert(color));
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    parent.add(mesh);
+    return mesh;
+  };
+  const turned = (parent, profile, color, x, y, z, depth) => {
+    const outline = profile.map(([radius, height]) => new THREE.Vector2(radius, height));
+    const mesh = part(parent, new THREE.LatheGeometry(outline, 16), color, x, y, z);
+    mesh.scale.z = depth;
+    return mesh;
+  };
+  const oval = (parent, color, x, y, z, w, h, d) => {
+    const mesh = part(parent, new THREE.SphereGeometry(1, 12, 8), color, x, y, z);
+    mesh.scale.set(w, h, d);
+    return mesh;
+  };
+
+  // The frock coat flares below the fitted waist. Its cloth panels follow
+  // the surface of the chest so the collar and lapels read from the side.
+  turned(player, [[0, 0.72], [0.74, 0.72], [0.73, 0.88], [0.49, 1.7],
+    [0.57, 2.16], [0.65, 2.38], [0.48, 2.52], [0.27, 2.57], [0, 2.57]],
+    navy, 0, 0, 0, 0.74);
+  const cloth = (color, coords) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(coords.flat(), 3));
+    const triangles = [];
+    for (let i = 1; i < coords.length - 1; i++) triangles.push(0, i, i + 1);
+    geometry.setIndex(triangles);
+    geometry.computeVertexNormals();
+    const mesh = part(player, geometry, color, 0, 0, 0);
+    mesh.material.side = THREE.DoubleSide;
+  };
+  cloth(0xd9c7ac, [[-0.24, 2.52, 0.34], [0.24, 2.52, 0.34],
+    [0.17, 2.38, 0.49], [-0.17, 2.38, 0.49]]);
+  cloth(0xd9c7ac, [[-0.17, 2.38, 0.49], [0.17, 2.38, 0.49], [0, 2.04, 0.43]]);
+  cloth(0x753e38, [[-0.09, 2.48, 0.40], [0.09, 2.48, 0.40],
+    [0.045, 2.37, 0.50], [-0.045, 2.37, 0.50]]);
+  cloth(0x753e38, [[-0.045, 2.37, 0.50], [0.045, 2.37, 0.50], [0.056, 2.22, 0.475], [0, 2.14, 0.46]]);
+  for (const side of [-1, 1]) {
+    cloth(lapel, [[side * 0.21, 2.54, 0.34], [side * 0.49, 2.41, 0.345],
+      [side * 0.34, 2.34, 0.44], [side * 0.16, 2.38, 0.50]]);
+    cloth(lapel, [[side * 0.16, 2.38, 0.50], [side * 0.34, 2.34, 0.44],
+      [side * 0.41, 2.31, 0.395], [side * 0.04, 1.86, 0.412]]);
+  }
+  for (const y of [1.78, 1.53, 1.28]) {
+    const z = 0.37 + Math.max(0, 1.7 - y) * 0.21;
+    oval(player, brass, 0.055, y, z, 0.035, 0.036, 0.022);
+  }
+  oval(player, brass, 0.35, 2.17, 0.35, 0.085, 0.101, 0.035);
+
+  // The shoulder strap crosses the back to a worn dispatch bag, visible
+  // while the camera follows the walker up a street.
+  const strap = [
+    [-0.47, 2.47, -0.27, -0.34, 2.48, -0.35],
+    [-0.42, 2.38, -0.39, -0.27, 2.42, -0.425],
+    [-0.33, 2.28, -0.405, -0.21, 2.34, -0.46],
+    [-0.12, 2.02, -0.424, -0.01, 2.11, -0.45],
+    [0.17, 1.75, -0.38, 0.27, 1.84, -0.36],
+    [0.49, 1.4, -0.29, 0.56, 1.48, -0.23],
+  ];
+  for (let i = 1; i < strap.length; i++) {
+    const a = strap[i - 1], b = strap[i];
+    cloth(leather, [a.slice(0, 3), a.slice(3), b.slice(3), b.slice(0, 3)]);
+  }
+  const bag = part(player, new THREE.BoxGeometry(0.49, 0.5, 0.24), leather, 0.47, 1.27, -0.34);
+  bag.rotation.z = 0.08;
+  const flap = part(player, new THREE.BoxGeometry(0.51, 0.23, 0.07), 0x855c3b, 0.47, 1.37, -0.47);
+  flap.rotation.z = bag.rotation.z;
+  part(player, new THREE.BoxGeometry(0.08, 0.1, 0.05), brass, 0.47, 1.28, -0.51);
+
+  oval(player, 0xd2a47e, 0, 2.95, 0, 0.4, 0.47, 0.38);
+  oval(player, 0x938a79, 0, 2.96, -0.14, 0.415, 0.43, 0.31);
+  turned(player, [[0, -0.37], [0.16, -0.29], [0.32, -0.07], [0.35, 0.13], [0.28, 0.17], [0, 0.17]],
+    0xb7af9d, 0, 2.7, 0.24, 0.65);
+  oval(player, 0xd2a47e, 0, 2.97, 0.37, 0.10, 0.14, 0.1);
+  for (const side of [-1, 1]) {
+    oval(player, 0xa89e8e, side * 0.34, 2.91, 0.09, 0.086, 0.21, 0.16);
+    oval(player, 0x4d4037, side * 0.15, 3.06, 0.35, 0.04, 0.029, 0.018);
+    const whisker = oval(player, 0xa19889, side * 0.11, 2.86, 0.41, 0.16, 0.068, 0.055);
+    whisker.rotation.z = -side * 0.22;
+  }
+  turned(player, [[0, -0.035], [0.52, -0.038], [0.67, 0.015], [0.68, 0.063],
+    [0.54, 0.02], [0.46, 0.025], [0.46, 0.13], [0.405, 0.51], [0.35, 0.56], [0, 0.56]],
+    0x32302e, 0, 3.29, 0, 0.91);
+  turned(player, [[0.467, 0], [0.461, 0.115]], 0x635247, 0, 3.345, 0, 0.91);
+
+  // Preserve the gait's original hip and shoulder pivots. Boots and hands
+  // move with their own limbs. Each joint is baked to a single draw call.
+  for (const [side, leg, arm] of [[-1, legL, armL], [1, legR, armR]]) {
+    leg.position.set(side * 0.24, 0.95, 0);
+    turned(leg, [[0.15, -0.83], [0.175, -0.64], [0.195, 0.02]], 0x383b3d, 0, 0, 0, 0.96);
+    oval(leg, 0x302b28, 0, -0.83, 0.08, 0.18, 0.115, 0.26);
+    arm.position.set(side * 0.60, 2.39, 0);
+    turned(arm, [[0.132, -0.84], [0.155, -0.76], [0.173, -0.42], [0.205, -0.12],
+      [0.18, 0], [0.08, 0.1], [0, 0.11]], navy, side * 0.045, 0, 0, 1);
+    turned(arm, [[0.136, 0], [0.156, 0.07]], lapel, side * 0.045, -0.84, 0, 1);
+    oval(arm, 0xc49c7b, side * 0.045, -0.91, 0.008, 0.12, 0.15, 0.115);
+    bake(leg);
+    bake(arm);
+  }
+  bake(player);
 }
-const legGeo = new THREE.BoxGeometry(0.3, 0.95, 0.3);
-legGeo.translate(0, -0.45, 0);
-const legL = new THREE.Mesh(legGeo, lambert(0x26221d));
-const legR = legL.clone();
-legL.position.set(-0.24, 0.95, 0);
-legR.position.set(0.24, 0.95, 0);
-legL.castShadow = legR.castShadow = true;
-player.add(legL, legR);
-// coat sleeves, hinged at the shoulder so they swing with the stride
-const armGeo = new THREE.BoxGeometry(0.22, 0.95, 0.22);
-armGeo.translate(0, -0.42, 0);
-const armL = new THREE.Mesh(armGeo, lambert(0x33302c));
-const armR = armL.clone();
-armL.position.set(-0.74, 2.35, 0);
-armR.position.set(0.74, 2.35, 0);
-armL.castShadow = armR.castShadow = true;
-player.add(armL, armR);
+player.add(legL, legR, armL, armR);
 player.rotation.order = 'YXZ'; // heading first, so the walking lean stays in his own frame
 player.scale.setScalar(0.58); // a man among five-storey buildings
 player.position.set(START.x, 0, START.z);
@@ -2733,32 +3160,49 @@ scene.add(beacon);
 /* ---------------- input ---------------- */
 
 const keys = {};
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const fieldGuide = document.getElementById('field-guide');
 window.addEventListener('keydown', (e) => {
+  if (!state.started || fieldGuide?.open || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+  if (finale) {
+    if (e.code !== 'Tab') e.preventDefault();
+    skipFinale();
+    return;
+  }
+  if (state.modal) return;
+  if (e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.repeat) return;
   keys[e.code] = true;
-  if (finale) { skipFinale(); return; }
-  if (e.repeat) return; // a held key walks, but toggles and visits fire once
-  if (e.code === 'Escape') { closeCard(); closeEpilogue(); return; }
-  // Enter on a focused button belongs to that button, not to the visit
-  if (e.code === 'Enter' && e.target.closest && e.target.closest('button')) return;
-  if ((e.code === 'KeyE' || e.code === 'Enter') && state.started) tryVisit();
-  if (e.code === 'KeyM' && state.started && !state.modal) toggleView();
+  if (e.code === 'Enter' && e.target.closest?.('button, summary, a')) return;
+  if (e.code === 'KeyE' || e.code === 'Enter') tryVisit();
+  if (e.code === 'KeyM') toggleView();
 });
-window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-// a key held while the tab loses focus would otherwise stay "down" forever
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+window.addEventListener('keyup', (e) => { delete keys[e.code]; });
 
 // Touch: left side of the screen is a walk joystick, everywhere else
 // (and the mouse on desktop) drags the camera around the player.
-const joy = { id: null, ox: 0, oy: 0, dx: 0, dy: 0 };
-const look = { id: null, lx: 0, ly: 0, sx: 0, sy: 0 };
+const joy = { id: null, ox: 0, oy: 0, dx: 0, dy: 0, tapped: false };
+const look = { id: null, lx: 0, ly: 0, sx: 0, sy: 0, tapped: false };
 const joyEl = document.getElementById('joystick');
 const stickEl = document.getElementById('stick');
 
+function clearInput() {
+  for (const code in keys) delete keys[code];
+  joy.id = look.id = null;
+  joy.dx = joy.dy = 0;
+  vel.x = vel.z = 0;
+  joyEl.classList.add('hidden');
+}
+window.addEventListener('blur', clearInput);
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearInput(); });
+document.addEventListener('focusin', (e) => { if (e.target.closest?.('dialog')) clearInput(); });
+
 function onUi(e) {
-  return e.target.closest && e.target.closest('button, #chart-key, .overlay, #compass');
+  return e.target.closest?.('button, #chart-key, dialog, .overlay, #compass');
 }
 
 window.addEventListener('pointerdown', (e) => {
+  if (fieldGuide?.open) return;
   if (finale) { skipFinale(); return; }
   if (!state.started || state.modal || onUi(e)) return;
   // a right- or middle-button press is the browser's (its menu, its scroll), not a look-drag
@@ -2772,6 +3216,7 @@ window.addEventListener('pointerdown', (e) => {
     joy.ox = e.clientX;
     joy.oy = e.clientY;
     joy.dx = joy.dy = 0;
+    joy.tapped = true;
     joyEl.classList.remove('hidden');
     joyEl.style.left = `${e.clientX - 55}px`;
     joyEl.style.top = `${e.clientY - 55}px`;
@@ -2782,17 +3227,21 @@ window.addEventListener('pointerdown', (e) => {
     look.ly = e.clientY;
     look.sx = e.clientX; // remembered so a motionless release counts as a tap
     look.sy = e.clientY;
+    look.tapped = true;
   }
 });
 window.addEventListener('pointermove', (e) => {
   if (e.pointerId === joy.id) {
     const dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
     const len = Math.hypot(dx, dy) || 1;
+    if (len >= 8) joy.tapped = false;
     const cl = Math.min(len, 42);
     joy.dx = (dx / len) * (cl / 42);
     joy.dy = (dy / len) * (cl / 42);
     stickEl.style.transform = `translate(${(dx / len) * cl}px, ${(dy / len) * cl}px)`;
-  } else if (e.pointerId === look.id && state.view === 'street') {
+  } else if (e.pointerId === look.id) {
+    if (Math.hypot(e.clientX - look.sx, e.clientY - look.sy) >= 8) look.tapped = false;
+    if (state.view !== 'street') return;
     cam.yaw -= (e.clientX - look.lx) * 0.0055;
     cam.height = Math.min(13, Math.max(1.5, cam.height + (e.clientY - look.ly) * 0.035));
     look.lx = e.clientX;
@@ -2801,23 +3250,25 @@ window.addEventListener('pointermove', (e) => {
   }
 });
 function endPointer(e) {
+  const released = e.type === 'pointerup';
   if (e.pointerId === joy.id) {
     joy.id = null;
     joy.dx = joy.dy = 0;
     joyEl.classList.add('hidden');
     // a motionless touch in the walk zone is a tap, not a walk
-    if (Math.hypot(e.clientX - joy.ox, e.clientY - joy.oy) < 8) handleTap(e.clientX, e.clientY);
+    if (released && joy.tapped && Math.hypot(e.clientX - joy.ox, e.clientY - joy.oy) < 8) handleTap(e.clientX, e.clientY);
   }
   if (e.pointerId === look.id) {
     look.id = null;
-    if (Math.hypot(e.clientX - look.sx, e.clientY - look.sy) < 8) handleTap(e.clientX, e.clientY);
+    if (released && look.tapped && Math.hypot(e.clientX - look.sx, e.clientY - look.sy) < 8) handleTap(e.clientX, e.clientY);
   }
 }
 window.addEventListener('pointerup', endPointer);
 window.addEventListener('pointercancel', endPointer);
+window.addEventListener('lostpointercapture', endPointer);
 // a mouse wheel brings the camera in close or lets it hang back
 window.addEventListener('wheel', (e) => {
-  if (!state.started || state.modal || state.view !== 'street' || onUi(e)) return;
+  if (!state.started || state.modal || fieldGuide?.open || e.ctrlKey || state.view !== 'street' || onUi(e)) return;
   cam.dist = Math.min(16, Math.max(6, cam.dist + e.deltaY * 0.012));
 }, { passive: true });
 
@@ -2830,9 +3281,13 @@ const SAVE_KEY = 'melville-charted-v1';
 const save = (() => {
   let s = {};
   try { s = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') || {}; } catch { /* private mode */ }
-  const out = Object.assign({ charted: [], epilogueShown: false, muted: false }, s);
-  if (!Array.isArray(out.charted)) out.charted = []; // a hand-edited or damaged save
-  return out;
+  const savedIds = Array.isArray(s.charted) ? s.charted : [];
+  const charted = SITES.map((site) => site.id).filter((id) => savedIds.includes(id));
+  return {
+    charted,
+    epilogueShown: charted.length === SITES.length && s.epilogueShown === true,
+    muted: s.muted === true,
+  };
 })();
 function persistSave() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* private mode */ }
@@ -2872,12 +3327,42 @@ viewBtn.addEventListener('click', toggleView);
 releasePointerFocus(viewBtn);
 
 const keyList = document.getElementById('key-list');
-[...SITES].sort((a, b) => a.num - b.num).forEach((s) => {
+const chartKey = document.getElementById('chart-key');
+const compassMode = document.getElementById('compass-mode');
+const compassName = document.getElementById('compass-name');
+const chartBearing = document.getElementById('chart-bearing');
+const keyButtons = new Map();
+let destination = null;
+
+function updateKeyRow(marker) {
+  const button = keyButtons.get(marker);
+  const selected = marker === destination;
+  button.setAttribute('aria-pressed', String(selected));
+  button.setAttribute('aria-label', `${marker.site.num}. ${marker.site.title}. ${marker.visited ? 'Charted' : 'Uncharted'}. Set compass destination.`);
+  button.parentElement.classList.toggle('done', marker.visited);
+  button.parentElement.classList.toggle('selected', selected);
+}
+
+for (const m of [...markers].sort((a, b) => a.site.num - b.site.num)) {
   const li = document.createElement('li');
-  li.id = `key-${s.id}`;
-  li.innerHTML = `<span class="knum">${s.num}</span><span>${s.title.replace('—', '·')}</span>`;
+  li.id = `key-${m.site.id}`;
+  const button = document.createElement('button');
+  button.type = 'button';
+  const [name, address] = m.site.title.split(' — ');
+  button.innerHTML = `<span class="knum">${m.site.num}</span><span class="key-place">${name}${address ? `<small>${address}</small>` : ''}</span><span class="key-state" aria-hidden="true"></span>`;
+  button.addEventListener('click', (e) => {
+    const previous = destination;
+    destination = m === previous ? null : m;
+    if (previous) updateKeyRow(previous);
+    updateKeyRow(m);
+    if (e.detail > 0 && (window.innerWidth <= 700 || window.innerHeight < 500)) chartKey.open = false;
+  });
+  releasePointerFocus(button);
+  keyButtons.set(m, button);
+  li.appendChild(button);
+  updateKeyRow(m);
   keyList.appendChild(li);
-});
+}
 
 let toastTimer = null;
 function toast(msg, ms = 4200) {
@@ -2887,7 +3372,7 @@ function toast(msg, ms = 4200) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.style.opacity = '0';
-    setTimeout(() => toastEl.classList.add('hidden'), 500);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 500);
   }, ms);
 }
 
@@ -2927,6 +3412,11 @@ document.getElementById('start-btn').addEventListener('click', () => {
   introEl.classList.add('hidden');
   hudEl.classList.remove('hidden');
   state.started = true;
+  canvas.focus({ preventScroll: true });
+  if (save.charted.length === SITES.length && !save.epilogueShown) {
+    state.epilogueShown = true;
+    finaleQueued = true; // a reload interrupted the last card or the moving camera
+  }
   audio.init(); // the user gesture browsers require before sound
   audio.setMuted(save.muted);
   // phones, upright or sideways, start with the key folded so it doesn't cover the street
@@ -2941,6 +3431,8 @@ document.getElementById('start-btn').addEventListener('click', () => {
 const muteBtn = document.getElementById('mute-btn');
 function reflectMute() {
   muteBtn.classList.toggle('muted', save.muted);
+  muteBtn.setAttribute('aria-label', 'Mute sound');
+  muteBtn.setAttribute('aria-pressed', String(save.muted));
   muteBtn.title = save.muted ? 'Sound is off — tap to unmute' : 'Sound is on — tap to mute';
 }
 muteBtn.addEventListener('click', () => {
@@ -3002,6 +3494,18 @@ function beginCard(num, title, dates) {
   cardMedia.innerHTML = '';
 }
 
+function showReadingDialog(dialog) {
+  dialog.classList.remove('hidden');
+  dialog.showModal();
+  dialog.querySelector('.card-inner').scrollTop = 0;
+}
+
+function hideReadingDialog(dialog) {
+  dialog.close();
+  dialog.classList.add('hidden');
+  if (document.activeElement === document.body) canvas.focus({ preventScroll: true });
+}
+
 function openLandmarkCard(info) {
   if (!info) return;
   beginCard('★', info.name, info.year
@@ -3009,7 +3513,7 @@ function openLandmarkCard(info) {
     : 'a landmark of Melville’s city');
   cardBody.innerHTML = `<p>${info.blurb}</p>`;
   cardArtifact.style.display = 'none';
-  cardEl.classList.remove('hidden');
+  showReadingDialog(cardEl);
 }
 
 // Settle a pin into its final "charted" look (also used after the pop FX).
@@ -3031,11 +3535,28 @@ const PIN_RED = new THREE.Color(COLORS.red);
 const PIN_INK = new THREE.Color(COLORS.ink);
 const PIN_EMBER = new THREE.Color(0x3a0e08);
 const PIN_BLACK = new THREE.Color(0x000000);
+const artifactList = document.getElementById('artifact-list');
+const artifactCount = document.getElementById('artifact-count');
+const artifactEmpty = document.getElementById('artifact-empty');
+function recordArtifact(site) {
+  const entry = document.createElement('div');
+  const artifact = document.createElement('dt');
+  artifact.textContent = site.artifact;
+  const location = document.createElement('dd');
+  location.textContent = site.title;
+  entry.append(artifact, location);
+  artifactList.appendChild(entry);
+  artifactCount.textContent = `${state.visitedCount} of ${SITES.length}`;
+  artifactEmpty.hidden = true;
+}
+
 function chartSite(marker, { silent = false } = {}) {
   if (marker.visited) return;
   marker.visited = true;
   state.visitedCount++;
-  document.getElementById(`key-${marker.site.id}`).classList.add('done');
+  recordArtifact(marker.site);
+  if (destination === marker) destination = null;
+  updateKeyRow(marker);
   progressEl.textContent = `${state.visitedCount} of ${SITES.length} sites charted`;
   if (!save.charted.includes(marker.site.id)) {
     save.charted.push(marker.site.id);
@@ -3069,20 +3590,20 @@ function openCard(marker) {
   cardArtifact.style.display = '';
   // The story can be read from anywhere — the chart, or across the street —
   // but a site is charted only on foot, standing at its marker.
-  const charting = !marker.visited && state.nearSite === marker;
+  const charting = !marker.visited && !state.riding && state.nearSite === marker;
   cardArtifact.innerHTML = marker.visited
     ? `<b>Collected:</b> ${s.artifact}`
     : charting
       ? `<b>Artifact found:</b> ${s.artifact}`
       : `<b>Uncharted</b> — walk to this marker to collect its artifact.`;
   cardArtifact.classList.toggle('stamped', charting);
-  cardEl.classList.remove('hidden');
+  showReadingDialog(cardEl);
   if (charting) chartSite(marker);
 }
 
 function closeCard() {
   if (cardEl.classList.contains('hidden')) return;
-  cardEl.classList.add('hidden');
+  hideReadingDialog(cardEl);
   state.modal = false;
   if (pendingPinFx) {
     pinFx.push({ m: pendingPinFx, t: 0 });
@@ -3096,8 +3617,9 @@ function closeCard() {
     finaleQueued = true;
   }
 }
-document.getElementById('card-close').addEventListener('click', () => {
-  if (!ghostClick()) closeCard();
+cardEl.addEventListener('cancel', (e) => { e.preventDefault(); closeCard(); });
+document.getElementById('card-close').addEventListener('click', (e) => {
+  if (e.detail === 0 || !ghostClick()) closeCard();
 });
 
 function showEpilogue() {
@@ -3106,7 +3628,7 @@ function showEpilogue() {
   save.epilogueShown = true;
   persistSave();
   document.getElementById('epilogue-body').innerHTML = EPILOGUE.map((p) => `<p>${p}</p>`).join('');
-  epilogueEl.classList.remove('hidden');
+  showReadingDialog(epilogueEl);
   state.modal = true;
 }
 
@@ -3121,6 +3643,11 @@ let finaleQueued = false; // armed on the sixth card-close; lifts off once the p
 const LIBERTY_LOOK = new THREE.Vector3(LIBERTY.x + 1, 15, LIBERTY.z);
 function startFinale() {
   if (state.view === 'chart') toggleView();
+  if (reducedMotion.matches) {
+    applyDusk(1);
+    showEpilogue();
+    return;
+  }
   state.modal = true; // freezes the walker and hides the visit button
   hudEl.classList.add('hidden');
   const p = player.position;
@@ -3173,12 +3700,13 @@ function updateFinale(dt) {
 }
 function closeEpilogue() {
   if (epilogueEl.classList.contains('hidden')) return;
-  epilogueEl.classList.add('hidden');
+  hideReadingDialog(epilogueEl);
   state.modal = false;
   toast('The island is yours now. Revisit any marker to reread its story.');
 }
-document.getElementById('epilogue-close').addEventListener('click', () => {
-  if (!ghostClick()) closeEpilogue();
+epilogueEl.addEventListener('cancel', (e) => { e.preventDefault(); closeEpilogue(); });
+document.getElementById('epilogue-close').addEventListener('click', (e) => {
+  if (e.detail === 0 || !ghostClick()) closeEpilogue();
 });
 
 /* ---------------- movement & loop ---------------- */
@@ -3301,20 +3829,56 @@ function angleLerp(a, b, t) {
 const _fore = new THREE.Vector2(), _beam = new THREE.Vector2();
 const _lv = new THREE.Vector3();
 
-// Pin a chart label's HTML type over its landmark. On a narrow portrait
-// screen the harbor landmarks sit near the edges, so a label is slid
-// sideways until the whole name fits on screen — and on phones, where the
-// compass, chart key and buttons crowd the top and bottom, it is kept out
-// of those bands too (the breakpoint matches the stylesheet's).
+// Lay the names over the printed chart, leaving each numbered pin tappable.
+// When two names overlap, try nearby lines above and below the landmark.
+const labelBounds = [];
+const pinBounds = markers.map(() => ({}));
+function reserveChartPins() {
+  labelBounds.length = 0;
+  const focalLength = window.innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  markers.forEach((marker, i) => {
+    const p = marker.site.pos;
+    _lv.set(p.x, marker.sprite.position.y, p.z);
+    const radius = Math.min(40, 3 + 6 * focalLength / Math.max(1, camera.position.distanceTo(_lv)));
+    _lv.project(camera);
+    const x = (1 + _lv.x) * window.innerWidth / 2;
+    const y = (1 - _lv.y) * window.innerHeight / 2;
+    const bounds = pinBounds[i];
+    bounds.left = x - radius; bounds.right = x + radius;
+    bounds.top = y - radius; bounds.bottom = y + radius;
+    labelBounds.push(bounds);
+  });
+}
+
 function placeChartLabel(L) {
-  if (!L.elW) L.elW = L.el.offsetWidth; // measured once, when first shown
+  if (!L.elW) {
+    L.elW = L.el.offsetWidth;
+    L.elH = L.el.offsetHeight;
+  }
   _lv.set(L.x + L.cdx, L.y, L.z + L.cdz).project(camera);
-  const vw = window.innerWidth, vh = window.innerHeight, half = L.elW / 2 + 6;
-  let sx = (_lv.x * 0.5 + 0.5) * vw;
-  if (vw > half * 2) sx = Math.max(half, Math.min(vw - half, sx));
-  let sy = (-_lv.y * 0.5 + 0.5) * vh;
-  if (vw <= 700) sy = Math.max(118, Math.min(vh - 110, sy));
-  L.el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -50%)`;
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const half = L.elW / 2, halfH = L.elH / 2;
+  const x = THREE.MathUtils.clamp((_lv.x + 1) * vw / 2, half + 3, vw - half - 3);
+  const portrait = vw <= 700 && vh > vw;
+  const top = (portrait ? 120 : 3) + halfH;
+  const bottom = vh - (portrait ? 59 : 3) - halfH;
+  const preferred = THREE.MathUtils.clamp((1 - _lv.y) * vh / 2, top, bottom);
+  let y = preferred;
+  // A fairly small chart can still fit every name in the downtown cluster.
+  for (let i = 0; i < 2 * (bottom - top) / 8; i++) {
+    const candidate = preferred + Math.ceil(i / 2) * (i % 2 ? -8 : 8);
+    if (candidate < top || candidate > bottom) continue;
+    if (!labelBounds.some(r => x + half + 2 > r.left && x - half - 2 < r.right &&
+        candidate + halfH + 2 > r.top && candidate - halfH - 2 < r.bottom)) {
+      y = candidate;
+      break;
+    }
+  }
+  // Keep the rectangles with the labels, avoiding allocations while flying up.
+  L.left = x - half; L.right = x + half;
+  L.top = y - halfH; L.bottom = y + halfH;
+  labelBounds.push(L);
+  L.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
 }
 
 // The title card is opaque, so nothing behind it needs drawing: a few
@@ -3329,7 +3893,10 @@ let warmupFrames = 4;
 // (A display capped at 30 Hz to save power sits above the trigger.)
 const perf = { time: 0, frames: 0, grace: 3, ratio: Math.min(window.devicePixelRatio || 1, 2) };
 function watchFrameRate(rawDt) {
-  if (rawDt > 0.25) return; // a hitch, or the tab was hidden: not the machine's pace
+  // Count sustained slow frames, but keep a single stall or a hidden tab
+  // from consuming the entire sampling window.
+  if (document.hidden) return;
+  rawDt = Math.min(rawDt, 0.25);
   if (perf.grace > 0) { perf.grace -= rawDt; return; }
   perf.time += rawDt;
   perf.frames++;
@@ -3344,6 +3911,10 @@ function watchFrameRate(rawDt) {
     sun.shadow.mapSize.set(1024, 1024);
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } // rebuilt at the new size
     applyShadowFrustum(state.view);
+  } else if (perf.ratio > 0.75) {
+    // Also help devices that started at one physical pixel per CSS pixel.
+    perf.ratio = 0.75;
+    renderer.setPixelRatio(perf.ratio);
   }
   perf.grace = 1.5; // let the change settle before judging again
 }
@@ -3359,6 +3930,16 @@ function animate() {
   }
   const dt = Math.min(rawDt, 0.05);
   const t = clock.elapsedTime;
+  const canExplore = state.started && !state.modal && !fieldGuide?.open;
+  if (canExplore && state.view === 'street') {
+    const orbit = Number(!!keys.KeyJ) - Number(!!keys.KeyL);
+    const zoom = Number(!!(keys.Minus || keys.NumpadSubtract)) - Number(!!(keys.Equal || keys.NumpadAdd));
+    if (orbit || zoom) {
+      cam.yaw += orbit * dt * 1.6;
+      cam.dist = THREE.MathUtils.clamp(cam.dist + zoom * dt * 7, 6, 16);
+      cam.lastDrag = t;
+    }
+  }
 
   // --- player (movement is camera-relative; chart view is north-up) ---
   const effYaw = state.view === 'chart' ? 0 : cam.yaw;
@@ -3368,7 +3949,7 @@ function animate() {
   // the input is a goal velocity; the walker eases into his stride and
   // takes a short step to stop, rather than snapping between the two
   let goalX = 0, goalZ = 0;
-  if (state.started && !state.modal && !state.riding) {
+  if (canExplore && !state.riding) {
     const [mx, mz] = moveInput();
     goalX = rightX * mx + fwdX * -mz;
     goalZ = rightZ * mx + fwdZ * -mz;
@@ -3403,7 +3984,7 @@ function animate() {
   // --- camera: street view orbits behind him; chart view frames the whole
   // island from a fixed vantage, like the 1982 map ---
   const chartView = state.view === 'chart';
-  if (finaleQueued && pinFx.length === 0 && !state.modal) {
+  if (finaleQueued && pinFx.length === 0 && canExplore) {
     finaleQueued = false;
     startFinale();
   }
@@ -3419,10 +4000,17 @@ function animate() {
   } else if (chartView) {
     _camPos.copy(CHART_CAM_POS);
     _lookGoal.copy(CHART_LOOK_AT);
+    if (camera.aspect < 1) {
+      // Leave room above the north end for the two pocket instruments.
+      const scale = Math.max(1.12, 0.54 / camera.aspect);
+      _camPos.sub(_lookGoal).multiplyScalar(scale);
+      _lookGoal.z -= 6;
+      _camPos.add(_lookGoal);
+    }
   } else {
     if (opening >= 0) {
       opening += dt;
-      if (wantsToMove || state.riding || cam.lastDrag >= 0) {
+      if (wantsToMove || state.riding || cam.lastDrag >= 0 || reducedMotion.matches) {
         opening = -1; // the walker has taken charge of the view
       } else if (opening > 2.6) {
         const k = 1 - Math.pow(0.3, dt);
@@ -3474,15 +4062,10 @@ function animate() {
   scene.fog.far += (fv.far - scene.fog.far) * Math.min(1, dt * 2);
   aimSun(state.view, player.position.x, player.position.z);
 
-  // --- the sun's disc and the clouds belong to the street sky only;
-  // from the chart's altitude they would hang between camera and island ---
+  sky.position.copy(camera.position);
+  skyUniforms.drift.value = (t * 0.00016) % 1;
   sunSprite.position.copy(player.position).addScaledVector(sunDirCur, 850);
   sunSprite.material.opacity += ((chartView ? 0 : 0.95) - sunSprite.material.opacity) * Math.min(1, dt * 3);
-  for (const cl of clouds) {
-    cl.sp.position.x += cl.speed * dt;
-    if (cl.sp.position.x > 290) cl.sp.position.x = -290;
-    cl.sp.material.opacity += ((chartView ? 0 : cl.peak) - cl.sp.material.opacity) * Math.min(1, dt * 2);
-  }
 
   // --- proximity: one pass finds the nearest site (visit prompt) and the
   // nearest uncharted site (compass target) ---
@@ -3492,13 +4075,17 @@ function animate() {
     if (d < nearD) { near = m; nearD = d; }
     if (!m.visited && d < targetD) { target = m; targetD = d; }
   }
+  if (destination) {
+    target = destination;
+    targetD = Math.hypot(player.position.x - target.site.pos.x, player.position.z - target.site.pos.z);
+  }
   state.nearSite = near;
 
   // --- visit prompt, recomputed from proximity + modal state each frame ---
   // the boat can be boarded from the end of whichever landing she lies at
   const [gx, gz] = LANDINGS[launch.at].gangway;
   state.nearBoat = launch.phase === 'moored' && Math.hypot(player.position.x - gx, player.position.z - gz) < 3;
-  const promptOn = (state.nearBoat || !!near) && state.started && !state.modal && !state.riding;
+  const promptOn = (state.nearBoat || !!near) && canExplore && !state.riding;
   visitBtn.classList.toggle('hidden', !promptOn);
   if (promptOn) {
     const label = state.nearBoat
@@ -3512,12 +4099,22 @@ function animate() {
       setTimeout(() => visitBtn.classList.remove('pulse'), 4400);
     }
   }
-  // Guide needle: the arrow points toward the nearest uncharted site
+  // The guide needle follows the selected site or the nearest uncharted site
   // relative to the current view — walk the way it points. (In chart view
   // the view is north-up, so it doubles as a map bearing.) The angle is
   // kept continuous and smoothed in JS so the needle never spins the long
   // way around when the target passes behind the camera.
+  const guideName = target ? target.shortTitle : 'All six sites charted';
+  const paces = Math.round(targetD);
+  const guideMode = target
+    ? `${destination ? 'Destination' : 'Nearest site'} · ${target === near ? 'Within reach' : paces + (paces === 1 ? ' pace' : ' paces')}`
+    : 'Chart complete';
+  if (compassMode.textContent !== guideMode) compassMode.textContent = guideMode;
+  if (compassName.textContent !== guideName) compassName.textContent = guideName;
   if (target) {
+    compassEl.classList.remove('compass-done');
+    const title = destination ? 'Points toward your selected site' : 'Points toward the nearest uncharted site';
+    if (compassEl.title !== title) compassEl.title = title;
     const dx = target.site.pos.x - player.position.x;
     const dz = target.site.pos.z - player.position.z;
     const rel = Math.atan2(dx * rightX + dz * rightZ, dx * fwdX + dz * fwdZ);
@@ -3576,6 +4173,20 @@ function animate() {
   // --- landmark labels: always legible from the chart, discreet on foot ---
   // (from the chart the names are HTML type; see placeChartLabel)
   camera.updateMatrixWorld(); // this frame's view, for pinning the chart labels
+  if (chartView) reserveChartPins();
+  const hideBearing = !chartView || !destination;
+  if (chartBearing.hidden !== hideBearing) chartBearing.hidden = hideBearing;
+  if (!hideBearing) {
+    // A straight compass bearing on the chart. The walker chooses the streets.
+    _lv.set(player.position.x, 1, player.position.z).project(camera);
+    const x = (_lv.x + 1) * window.innerWidth / 2;
+    const y = (1 - _lv.y) * window.innerHeight / 2;
+    _lv.set(destination.site.pos.x, 1, destination.site.pos.z).project(camera);
+    const dx = (_lv.x + 1) * window.innerWidth / 2 - x;
+    const dy = (1 - _lv.y) * window.innerHeight / 2 - y;
+    chartBearing.style.width = `${Math.hypot(dx, dy)}px`;
+    chartBearing.style.transform = `translate(${x}px, ${y}px) rotate(${Math.atan2(dy, dx)}rad)`;
+  }
   for (const L of landmarkLabels) {
     if (chartView) {
       L.sprite.visible = false;
@@ -3708,15 +4319,18 @@ function animate() {
     px: player.position.x,
     pz: player.position.z,
     shore: shoreCached,
-    ducked: state.modal && !finale,
+    rightX, rightZ,
+    ducked: (state.modal || fieldGuide.open) && !finale,
   });
 
   renderer.render(scene, camera);
 }
 
 window.addEventListener('resize', () => {
+  for (const L of landmarkLabels) L.elW = 0;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  for (const label of landmarkLabels) label.elW = 0;
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 

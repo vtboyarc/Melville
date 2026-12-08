@@ -54,24 +54,23 @@ you approach on foot, and all are labeled in the chart view.
 
 - [Three.js](https://threejs.org/) r160 and its BufferGeometryUtils and RoomEnvironment add-ons are bundled in `vendor/three/` under the MIT license. EB Garamond and IM Fell English SC are served from `assets/fonts/` with their SIL Open Font Licenses. All game resources load from the static host.
 - Vanilla JS/HTML/CSS — **no build step, no dependencies to install**
-- The 1890 streetscape is procedural: brownstone/brick/cast-iron facades with
-  per-window variation are drawn to canvas textures (with bump maps) at load
-  time, and the whole city is merged into a handful of meshes for performance
+- Period storefronts share a texture atlas. Signs, stocked windows, masonry,
+  paving and sailcloth are drawn to canvas textures at load time.
 - The soundscape is procedural too: wind, harbor surf, the bell buoy, gulls,
   footsteps, the El's whistle, and the ships' horns are all synthesized with
   the Web Audio API. The bell buoy follows your camera in stereo as you turn.
 - Coal smoke from the locomotive and the steamers is a single `THREE.Points`
-  cloud (one draw call). A sky shader layers drifting clouds over the horizon and changes color as the harbor moves into dusk.
+  cloud (one draw call). A wraparound cloud painting drifts over the harbor and takes on the colors of dusk.
 - The harbor's swell runs in the water's vertex shader, and the same wave is
   evaluated in JS so every hull rides it. The shader also pales the shallows
   along each shore (from a small baked distance-to-land texture), flecks the
   tallest crests, and lets each facet mirror the sky at glancing angles
-- Props are written one mesh at a time for readability and then baked: at the
-  end of load every fixed, single-colour mesh is folded into a few
-  vertex-coloured meshes, and each ship and the train into one or two, which
-  cuts draw calls by roughly two-thirds
-- After a brief shader warm-up, rendering idles on the cover. If a device
-  struggles during play, the renderer lowers resolution and shadow detail.
+- Fixed scenery is batched by material and district so distant street detail
+  can leave the camera's view in groups. Animated vessels and the train retain
+  their own material batches.
+- After a brief shader warm-up, rendering idles on the cover. During sustained
+  low frame rates, the renderer can reduce pixel density, shadow detail and
+  water mesh density.
 - Progress is saved to `localStorage`, so the chart survives a reload
 
 ## Run locally

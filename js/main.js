@@ -288,7 +288,8 @@ const OPENING_HEIGHT = 2.1;
 const OPENING_YAW = Math.atan2(START.x - LIBERTY.x, START.z - LIBERTY.z)
   - 0.45 * Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect);
 const OPENING_CAM = { x: START.x + Math.sin(OPENING_YAW) * cam.dist, z: START.z + Math.cos(OPENING_YAW) * cam.dist };
-const occluders = []; // meshes the camera should not clip through
+const occluders = []; // detailed landmark shapes for the camera ray
+const buildingCameraBoxes = []; // padded street walls and their projecting awnings
 
 const hemi = new THREE.HemisphereLight(0xdae5ea, 0xc6b59c, 1.32);
 scene.add(hemi);
@@ -354,6 +355,7 @@ function aimSun(view, px, pz) {
 
 const colliders = []; // axis-aligned boxes {x0,x1,z0,z1}
 const roundColliders = []; // and round ones {x,z,r}, for round buildings
+const convexColliders = []; // outward-facing edge planes of rotated masonry footprints
 
 /* ---------------- helpers ---------------- */
 
@@ -1261,7 +1263,7 @@ const facadeMats = FACADES.map((p) => masonryMat(makeFacadeMaps(p)));
 // Ground floors: paneled doors for the rowhouses, glazed shopfronts with
 // painted sign-boards for the commercial streets.
 function makeGroundMaps(kind) {
-  const CW = 512, CH = 160;
+  const CW = 640, CH = 160; // four illustrated frontages and one plain masonry bay
   const [cv, ctx] = canvas2d(CW, CH);
   const [bv, btx] = canvas2d(CW, CH);
   btx.fillStyle = '#7f7f7f';
@@ -1463,6 +1465,21 @@ function makeGroundMaps(kind) {
       rtx.fillRect(ox + 88, 60, 27, 58);
     });
   }
+  // The party walls and rear wall share the unlettered fifth bay.
+  ctx.fillStyle = '#9d816c';
+  ctx.fillRect(512, 0, 128, CH);
+  btx.fillStyle = '#808080';
+  btx.fillRect(512, 0, 128, CH);
+  for (let y = 0; y < CH; y += 16) {
+    ctx.fillStyle = y % 32 ? '#796352' : '#816b59';
+    ctx.fillRect(512, y, 128, 1.5);
+    btx.fillStyle = '#636363';
+    btx.fillRect(512, y, 128, 1.5);
+    for (let x = 512 + y % 32; x < CW; x += 32) {
+      ctx.fillRect(x, y, 1.5, 16);
+      btx.fillRect(x, y, 1.5, 16);
+    }
+  }
   const map = new THREE.CanvasTexture(cv);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
@@ -1500,7 +1517,7 @@ const roofGeos = ROOF_TONES.map(() => []);
 
 // Scale a box's UVs so the texture shows `bays` bays wide and `floors`
 // floors high; faces order is +x, -x, +y, -y, +z, -z (4 verts each).
-function uvBox(geo, baysW, baysD, floors, startBay = 0) {
+function uvBox(geo, baysW, baysD, floors) {
   const uv = geo.attributes.uv;
   const reps = [
     [baysD / TEX_BAYS, floors / TEX_FLOORS],
@@ -1511,8 +1528,24 @@ function uvBox(geo, baysW, baysD, floors, startBay = 0) {
   ];
   for (let f = 0; f < 6; f++) {
     for (let v = 4 * f; v < 4 * f + 4; v++) {
-      uv.setXY(v, uv.getX(v) * reps[f][0] + startBay / TEX_BAYS, uv.getY(v) * reps[f][1]);
+      uv.setXY(v, uv.getX(v) * reps[f][0], uv.getY(v) * reps[f][1]);
     }
+  }
+  return geo;
+}
+
+// On a box the sides are +x, -x, +y, -y, +z, -z. Map the entrance
+// only to its street wall; inset the sampling bounds to exclude adjacent art.
+const FRONT_SIDE = { east: 0, west: 1, south: 4, north: 5 };
+function groundFloorBox(w, d, kind, face, bay) {
+  const geo = new THREE.BoxGeometry(w, FLOOR_H, d);
+  const uv = geo.attributes.uv;
+  const frontSpan = face === 'east' || face === 'west' ? d : w;
+  const frontBays = kind === 'row' && frontSpan >= 3.1 ? 2 : 1;
+  for (let i = 0; i < uv.count; i++) {
+    const entrance = Math.floor(i / 4) === FRONT_SIDE[face];
+    const first = entrance ? bay : 4, count = entrance ? frontBays : 1;
+    uv.setX(i, (first + 0.012 + uv.getX(i) * (count - 0.024)) / 5);
   }
   return geo;
 }
@@ -1543,16 +1576,18 @@ function canStand(x, z, w, d) {
 function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', ground = 'row', face = 'south' } = {}) {
   if (!canStand(x, z, w, d)) return false;
   const h = floors * FLOOR_H;
+  // Room for the chase camera's near plane when its centreline grazes a
+  // facade. These boxes replace triangle queries against every city block.
+  buildingCameraBoxes.push(new THREE.Box3(
+    new THREE.Vector3(x - w / 2 - 0.46, -0.5, z - d / 2 - 0.46),
+    new THREE.Vector3(x + w / 2 + 0.46, h + 0.6, z + d / 2 + 0.46)
+  ));
   const baysW = Math.max(1, Math.round(w / BAY_W));
-  const baysD = Math.max(1, Math.round(d / BAY_W));
   // street level: door bays or a glazed shopfront
   const lot = Math.abs(Math.round(x * 17 + z * 31));
   const shop = ground === 'shop';
   const firstBay = shop ? lot % TEX_BAYS : (lot % 2) * 2;
-  const gGeo = uvBox(new THREE.BoxGeometry(w, FLOOR_H, d),
-    shop ? Math.max(1, Math.round(w / 3.6)) : baysW,
-    shop ? Math.max(1, Math.round(d / 3.6)) : baysD,
-    TEX_FLOORS, firstBay);
+  const gGeo = groundFloorBox(w, d, ground, face, firstBay);
   gGeo.translate(x, FLOOR_H / 2, z);
   groundGeos[ground].push(gGeo);
   // upper floors
@@ -1562,8 +1597,20 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
     belt.translate(x, FLOOR_H + 0.04, z);
     trimGeos.push(belt);
   }
-  const front = face === 'north' ? -1 : 1;
-  const wallZ = z + front * d / 2;
+  const angle = { north: Math.PI, south: 0, east: Math.PI / 2, west: -Math.PI / 2 }[face];
+  const sideEntrance = face === 'east' || face === 'west';
+  const frontage = sideEntrance ? d : w;
+  const wall = (sideEntrance ? w : d) / 2;
+  // Local x runs across the entrance and local z points out to the street.
+  const facingBox = (batch, width, height, depth, across, y, out, slope = 0) => {
+    const geo = new THREE.BoxGeometry(width, height, depth);
+    geo.rotateX(slope);
+    geo.translate(across, y, wall + out);
+    geo.rotateY(angle);
+    geo.translate(x, 0, z);
+    batch.push(geo);
+    return geo;
+  };
   const trimBox = (width, height, depth, cx, cy, cz) => {
     const geo = new THREE.BoxGeometry(width, height, depth);
     geo.translate(cx, cy, cz);
@@ -1571,30 +1618,28 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
   };
   // The striped canvas ends in a vertical valance, below the shop sign.
   if (shop && Math.random() < 0.5) {
-    const span = Math.min(w - 0.25, 3.5);
-    const aw = new THREE.BoxGeometry(span, 0.07, 1.05);
-    aw.rotateX(front * 0.42);
-    aw.translate(x, 2.35, wallZ + 0.42 * front);
-    const valance = new THREE.BoxGeometry(span, 0.17, 0.04);
-    valance.translate(x, 2.07, wallZ + 0.9 * front);
-    awnGeos[Math.random() < 0.5 ? 0 : 1].push(aw, valance);
+    const span = Math.min(frontage - 0.25, 3.5);
+    const cloth = awnGeos[Math.random() < 0.5 ? 0 : 1];
+    const awning = facingBox(cloth, span, 0.07, 1.05, 0, 2.35, 0.42, 0.42);
+    awning.computeBoundingBox();
+    buildingCameraBoxes.push(awning.boundingBox.clone().expandByVector(new THREE.Vector3(0.24, 0.06, 0.24)));
+    facingBox(cloth, span, 0.17, 0.04, 0, 2.07, 0.9);
   }
-  // Iron fire balconies on some of the older downtown walk-ups. The boxes
-  // join the city's existing trim batch and leave the street below clear.
-  if (z > 13 && w >= 3 && lot % 5 === 0 && floors >= 3) {
-    const span = Math.min(w - 0.65, 2.6);
-    const railZ = wallZ + front * 0.61;
+  // Fire balconies run along the street face above the shop or stoop.
+  if (z > 13 && frontage >= 3 && lot % 5 === 0 && floors >= 3) {
+    const span = Math.min(frontage - 0.65, 2.6);
     for (let floor = 1; floor < floors; floor++) {
       const y = floor * FLOOR_H + 0.55;
-      trimBox(span, 0.09, 0.63, x, y, wallZ + 0.31 * front);
-      trimBox(span, 0.055, 0.055, x, y + 0.67, railZ);
+      facingBox(trimGeos, span, 0.09, 0.63, 0, y, 0.31);
+      facingBox(trimGeos, span, 0.055, 0.055, 0, y + 0.67, 0.61);
       for (let post = 0; post <= 6; post++) {
-        trimBox(0.035, 0.66, 0.035, x + span * (post / 6 - 0.5), y + 0.34, railZ);
+        facingBox(trimGeos, 0.035, 0.66, 0.035, span * (post / 6 - 0.5), y + 0.34, 0.61);
       }
-      if (floor === floors - 1) break;
-      const ladderX = x + span * 0.28;
-      for (const dx of [-0.17, 0.17]) trimBox(0.04, FLOOR_H, 0.04, ladderX + dx, y + FLOOR_H / 2, railZ);
-      for (let rung = 1; rung < 8; rung++) trimBox(0.34, 0.035, 0.04, ladderX, y + rung * FLOOR_H / 8, railZ);
+      if (floor < floors - 1) {
+        const ladderX = span * 0.28;
+        for (const dx of [-0.17, 0.17]) facingBox(trimGeos, 0.04, FLOOR_H, 0.04, ladderX + dx, y + FLOOR_H / 2, 0.61);
+        for (let rung = 1; rung < 8; rung++) facingBox(trimGeos, 0.34, 0.035, 0.04, ladderX, y + rung * FLOOR_H / 8, 0.61);
+      }
     }
   }
   // heavy Italianate cornice, and above it the roof itself — tar, tin or
@@ -1603,7 +1648,7 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
   trimBox(w + 0.48, 0.2, d + 0.48, x, h + 0.19, z);
   if (lot % 3 === 0) {
     for (let i = 0; i < baysW * 2; i++) {
-      trimBox(0.13, 0.3, 0.22, x + w * ((i + 0.5) / (baysW * 2) - 0.5), h - 0.05, wallZ + front * 0.12);
+      facingBox(trimGeos, 0.13, 0.3, 0.22, frontage * ((i + 0.5) / (baysW * 2) - 0.5), h - 0.05, 0.12);
     }
   }
   const roof = new THREE.BoxGeometry(w - 0.2, 0.16, d - 0.2);
@@ -1620,7 +1665,8 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
   }
   // high stoop on the street side
   if (stoop && Math.random() < 0.55) {
-    const sx = x + (Math.random() - 0.5) * (w - 1.4), sz = z + (d / 2 + 0.42) * (stoop === 'north' ? -1 : 1);
+    const front = face === 'north' ? -1 : 1;
+    const sx = x - front * w / 4, sz = z + (d / 2 + 0.42) * front;
     for (let step = 0; step < 3; step++) {
       const height = 0.6 - step * 0.2;
       trimBox(1.1, height, 0.3, sx, height / 2, sz + (step - 1) * 0.3 * front);
@@ -1628,7 +1674,7 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
     addCollider(sx, sz, 1.1, 0.9, 0.05); // it reaches out past the housefront's own collider
   }
   // wooden water tank on the taller blocks
-  if ((tank === 'auto' && floors >= 5 && Math.random() < 0.3) || tank === true) {
+  if ((tank === 'auto' && floors >= 3 && Math.random() < 0.15) || tank === true) {
     const tx = x + (Math.random() - 0.5) * (w - 1.6), tz = z + (Math.random() - 0.5) * (d - 1.6);
     const base = new THREE.BoxGeometry(1.5, 0.5, 1.5);
     base.translate(tx, h + 0.55, tz);
@@ -1649,54 +1695,90 @@ function addBuilding(x, z, w, d, floors, pi, { stoop = false, tank = 'auto', gro
   return true;
 }
 
-// Rowhouse strips along every gridded block, facing the streets.
+// A city block is shallow in this compressed chart. Give each lot the
+// depth of the block instead of squeezing two back-to-back towers onto it.
+const MIN_LOT = 3.1;
+const streetLots = [];
+const reservedLots = [
+  ...CLEAR_RECTS,
+  { x0: EL_X - 4, x1: EL_X + 4, z0: -110, z1: 2 },
+  { x0: -17.5, x1: -12.5, z0: 34, z1: 45.5 }, // Trinity's nave and steeple
+  { x0: 5, x1: 11, z0: 31, z1: 37 }, // Pulitzer's World Building
+  { x0: -28, x1: -24, z0: -59, z1: -53 }, // the two parish churches
+  { x0: 14, x1: 18, z0: -19, z1: -13 },
+];
+function addStreetBuilding(x, z, w, d, requestedFloors, pi, options) {
+  if (Math.min(w, d) < MIN_LOT) return;
+  const x0 = x - w / 2, x1 = x + w / 2, z0 = z - d / 2, z1 = z + d / 2;
+  const overlaps = r => x0 < r.x1 && x1 > r.x0 && z0 < r.z1 && z1 > r.z0;
+  if (reservedLots.some(overlaps) || streetLots.some(overlaps)) return;
+  if (CLEAR_CIRCLES.some(c => {
+    const dx = Math.max(x0 - c.x, 0, c.x - x1);
+    const dz = Math.max(z0 - c.z, 0, c.z - z1);
+    return dx * dx + dz * dz < c.r * c.r;
+  })) return;
+  // A dry apron around all four corners leaves room for a cornice, awning
+  // and walking space. No portion of a rejected parcel is built separately.
+  const shore = Math.min(shoreDistance(x0, z0), shoreDistance(x0, z1),
+    shoreDistance(x1, z0), shoreDistance(x1, z1));
+  if (shore < 1.2) return;
+  const floors = Math.min(requestedFloors, shore < 6 ? 2 : 4,
+    Math.floor(3.15 * Math.min(w, d) / FLOOR_H));
+  if (addBuilding(x, z, w, d, floors, pi, options)) {
+    streetLots.push({ x, z, w, d, floors, x0, x1, z0, z1, face: options.face, ground: options.ground });
+  }
+}
 for (let ai = 0; ai < AVENUES.length - 1; ai++) {
   for (let si = 0; si < STREETS.length - 1; si++) {
-    const x0 = AVENUES[ai] + 1.9, x1 = AVENUES[ai + 1] - 1.9;
-    const zN = STREETS[si + 1] + 1.4, zS = STREETS[si] - 1.4; // north has smaller z
-    if (x1 - x0 < 2.5 || zS - zN < 4.6) continue;
-    for (const side of ['north', 'south']) {
-      const depth = 2.4;
-      const zc = side === 'north' ? zN + depth / 2 : zS - depth / 2;
-      let cursor = x0;
-      while (cursor < x1 - 1.6) {
-        let w = 2.2 + Math.random() * 2.2;
-        if (cursor + w > x1) w = x1 - cursor;
-        if (w < 1.6) break;
-        const floors = 3 + Math.floor(Math.random() * 3); // 3–5 storeys
-        const pi = Math.floor(Math.random() * ROW_FACADES);
-        // corner lots get shops; mid-block keeps its stoops and parlors
-        const corner = cursor <= x0 + 0.01 || cursor + w >= x1 - 1.6;
-        addBuilding(cursor + w / 2, zc, w - 0.15, depth, floors, pi === 3 ? 0 : pi, {
-          stoop: corner ? false : side,
-          ground: corner ? 'shop' : 'row',
-          face: side,
-        });
-        cursor += w;
-      }
+    const x0 = AVENUES[ai] + AVENUE_HALF + WALK_W;
+    const x1 = AVENUES[ai + 1] - AVENUE_HALF - WALK_W;
+    const z0 = STREETS[si + 1] + STREET_HALF + WALK_W;
+    const z1 = STREETS[si] - STREET_HALF - WALK_W;
+    const passage = 0.16, depth = z1 - z0;
+    // Share the available frontage up front. There is never a leftover
+    // sliver to cap with several floors at the end of a row.
+    const split = x1 - x0 >= MIN_LOT * 2 + passage && Math.random() < 0.82;
+    const cut = split ? rnd(x0 + MIN_LOT, x1 - MIN_LOT - passage) : x1;
+    const lots = split ? [[x0, cut], [cut + passage, x1]] : [[x0, x1]];
+    for (const [left, right] of lots) {
+      const face = Math.random() < 0.5 ? 'north' : 'south';
+      const shop = Math.random() < 0.48;
+      addStreetBuilding((left + right) / 2, (z0 + z1) / 2, right - left, depth,
+        3 + Math.floor(Math.random() * 2), Math.floor(Math.random() * ROW_FACADES),
+        { face, ground: shop ? 'shop' : 'row', stoop: !shop });
     }
   }
 }
-// Crooked downtown: older, lower walk-ups and cast-iron lofts.
-for (let k = 0; k < 150; k++) {
-  const x = -40 + Math.random() * 70;
-  const z = 15 + Math.random() * 76;
-  const w = 2.6 + Math.random() * 2.2;
-  const d = 2.4 + Math.random() * 1.8;
-  const floors = 3 + Math.floor(Math.random() * 3);
-  const pi = Math.random() < 0.3 ? 3 : Math.floor(Math.random() * ROW_FACADES);
-  addBuilding(x, z, w, d, floors, pi, { ground: Math.random() < 0.65 ? 'shop' : 'row' });
+
+// Older walk-ups follow Broadway, Pearl and Wall streets. Their shop doors
+// face the road they stand on, including along the diagonal stretches.
+for (const path of DOWNTOWN_PATHS) {
+  for (let i = 1; i < path.length; i++) {
+    const [ax, az] = path[i - 1], [bx, bz] = path[i];
+    const length = Math.hypot(bx - ax, bz - az);
+    for (const side of [-1, 1]) {
+      const nx = side * (az - bz) / length, nz = side * (bx - ax) / length;
+      const face = Math.abs(nx) > Math.abs(nz) ? (nx > 0 ? 'west' : 'east') : (nz > 0 ? 'north' : 'south');
+      for (let run = 3.5; run < length - 2.5; run += 4.9) {
+        const w = rnd(3.2, 4.6), d = rnd(3.2, 4.6);
+        const setback = 2.95 + (Math.abs(nx) * w + Math.abs(nz) * d) / 2;
+        const x = ax + (bx - ax) * run / length + nx * setback;
+        const z = az + (bz - az) * run / length + nz * setback;
+        if (z - d / 2 < STREETS[0] + STREET_HALF + WALK_W) continue;
+        addStreetBuilding(x, z, w, d, 2 + Math.floor(Math.random() * 3),
+          Math.floor(Math.random() * ROW_FACADES), { face, ground: Math.random() < 0.65 ? 'shop' : 'row' });
+      }
+    }
+  }
 }
 
 // A windowed landmark block: the facade texture on the upper floors and,
 // optionally, a shopfront or rowhouse ground floor. Both meshes occlude the
 // camera; the upper one is returned so callers can hang ornament off it.
-function landmarkBox(w, floors, d, pi, x, z, { ground = null, yBase = 0 } = {}) {
-  const baysW = Math.max(1, Math.round(w / BAY_W));
-  const baysD = Math.max(1, Math.round(d / BAY_W));
+function landmarkBox(w, floors, d, pi, x, z, { ground = null, yBase = 0, face = 'south' } = {}) {
   let y = yBase, upper = floors;
   if (ground) {
-    const g = uvBox(new THREE.BoxGeometry(w, FLOOR_H, d), baysW, baysD, TEX_FLOORS);
+    const g = groundFloorBox(w, d, ground, face, 0);
     g.translate(x, y + FLOOR_H / 2, z);
     const gm = new THREE.Mesh(g, groundMats[ground]);
     gm.castShadow = gm.receiveShadow = true;
@@ -2139,7 +2221,7 @@ function fortWall(radius, height, depot = false) {
 // The Tribune Building (1875) — tall brick, clock tower over Park Row.
 {
   const tx = 12.5, tz = 44;
-  landmarkBox(5, 6, 5, 1, tx, tz, { ground: 'shop' }); // red brick, six storeys
+  landmarkBox(5, 6, 5, 1, tx, tz, { ground: 'shop', face: 'north' }); // red brick, six storeys
   box(5.5, 0.6, 5.5, 0x5e3026, tx, 18.3, tz);
   landmarkBox(2.8, 2, 2.8, 1, tx, tz, { yBase: 18.6 }); // the clock tower
   const clock = new THREE.Mesh(new THREE.CircleGeometry(0.7, 14), new THREE.MeshBasicMaterial({ color: 0xefe6d0 }));
@@ -2162,7 +2244,7 @@ function fortWall(radius, height, depot = false) {
 // The Western Union Telegraph Building (1875) on lower Broadway.
 {
   const wx = -1.5, wz = 57;
-  landmarkBox(5.5, 5, 5, 4, wx, wz, { ground: 'shop' }); // granite, five storeys
+  landmarkBox(5.5, 5, 5, 4, wx, wz, { ground: 'shop', face: 'west' }); // granite, five storeys
   box(6, 0.6, 5.5, 0x53453a, wx, 15.3, wz);
   const mansard = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 3.2, 3.4, 4), lambert(0x3f3630));
   mansard.rotation.y = Math.PI / 4;
@@ -2238,7 +2320,7 @@ function fortWall(radius, height, depot = false) {
 // The Fifth Avenue Hotel (1859), white marble, facing Madison Square.
 {
   const hx = -17, hz = -76;
-  landmarkBox(7, 5, 5.5, 6, hx, hz, { ground: 'shop' }); // white marble over an arcaded base
+  landmarkBox(7, 5, 5.5, 6, hx, hz, { ground: 'shop', face: 'east' }); // white marble over an arcaded base
   box(7.5, 0.7, 6, 0xcdc4ab, hx, 15.35, hz);
   box(7.1, 0.4, 5.7, 0xb9ad97, hx, 3.2, hz);   // beltcourse
   const flag = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 3, 5), lambert(0x33302c));
@@ -2292,7 +2374,6 @@ facadeGeos.forEach((geos, i) => {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   scene.add(mesh);
-  occluders.push(mesh);
 });
 for (const k of ['row', 'shop']) {
   if (!groundGeos[k].length) continue;
@@ -2300,7 +2381,6 @@ for (const k of ['row', 'shop']) {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   scene.add(mesh);
-  occluders.push(mesh);
 }
 awnGeos.forEach((geos, i) => {
   if (!geos.length) return;
@@ -2839,6 +2919,8 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
   scene.add(train);
 }
 
+let bridgeCameraMesh;
+
 // Brooklyn Bridge, 1883. The granite portals open through the towers;
 // four suspension cables and the diagonal stays share their saddles.
 {
@@ -2848,6 +2930,21 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
   scene.add(bridge);
   const length = 55, deckY = 7.6, saddleY = 20.5;
   const west = 11.6, east = 38.1;
+  const cameraSolids = [];
+  const anchorWalls = new Set();
+  bridge.updateMatrixWorld(true);
+  // Counterclockwise points in bridge coordinates. Offset the edge planes
+  // by the same body clearance used on the city's other masonry.
+  function solidFootprint(cx, outline) {
+    const points = outline.map(([u, v]) => bridge.localToWorld(new THREE.Vector3(cx + u, 0, v)));
+    const planes = points.map((p, i) => {
+      const q = points[(i + 1) % points.length];
+      const len = Math.hypot(q.x - p.x, q.z - p.z);
+      const nx = (q.z - p.z) / len, nz = (p.x - q.x) / len;
+      return { nx, nz, limit: nx * p.x + nz * p.z + 0.7 };
+    });
+    convexColliders.push(planes);
+  }
   const granite = 0x9b8e79, coping = 0xc6b9a1, iron = 0x43545a;
   const chunk = (w, h, d, shade, x, y, z) => box(w, h, d, shade, x, y, z, bridge);
 
@@ -2870,6 +2967,16 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
   stoneMap.repeat.set(0.2, 0.31);
   stoneMap.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   const towerStone = new THREE.MeshLambertMaterial({map: stoneMap});
+  // Lay the same-sized courses around the towers and anchorages. UVs
+  // follow the bridge's axes; the bed joints share a height datum.
+  function mapStoneCourses(geo, baseY = 0) {
+    const { position, normal, uv } = geo.attributes;
+    for (let i = 0; i < position.count; i++) {
+      const across = Math.abs(normal.getX(i)) > 0.7 ? position.getZ(i) : position.getX(i);
+      const up = Math.abs(normal.getY(i)) > 0.7 ? position.getZ(i) : position.getY(i) + baseY;
+      uv.setXY(i, across, up);
+    }
+  }
 
   for (const x of [west, east]) {
     // The pointed ends of each cutwater break up the river around the pier.
@@ -2887,7 +2994,11 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
     pier.position.set(x, -1.4, 0);
     pier.castShadow = pier.receiveShadow = true;
     bridge.add(pier);
-    chunk(3.12, 0.35, 8.1, coping, x, 2, 0);
+    cameraSolids.push(pier, chunk(3.12, 0.35, 8.1, coping, x, 2, 0));
+    solidFootprint(x, [
+      [-1.65, -3.9], [-1.56, -4.05], [0, -5.1], [1.56, -4.05], [1.65, -3.9],
+      [1.65, 3.9], [1.56, 4.05], [0, 5.1], [-1.56, 4.05], [-1.65, 3.9],
+    ]);
 
     const face = new THREE.Shape();
     face.moveTo(-3.8, 2); face.lineTo(3.8, 2);
@@ -2904,16 +3015,12 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
     }
     const archGeo = new THREE.ExtrudeGeometry(face, {depth: 2.5, bevelEnabled: false, curveSegments: 6});
     archGeo.rotateY(Math.PI / 2);
-    // Project the courses upright on both the portal faces and the reveals.
-    const {position, normal, uv} = archGeo.attributes;
-    for (let i = 0; i < position.count; i++) {
-      const across = Math.abs(normal.getX(i)) > 0.7 ? position.getZ(i) : position.getX(i);
-      uv.setXY(i, across, Math.abs(normal.getY(i)) > 0.7 ? position.getZ(i) : position.getY(i));
-    }
+    mapStoneCourses(archGeo);
     const portal = new THREE.Mesh(archGeo, towerStone);
     portal.position.x = x - 1.25;
     portal.castShadow = portal.receiveShadow = true;
     bridge.add(portal);
+    cameraSolids.push(portal);
 
     for (const y of [3, 4.25, 5.5, 6.75]) chunk(2.58, 0.13, 7.62, 0xb2a48e, x, y, 0);
     for (const z of [-3.45, 0, 3.45]) {
@@ -2927,16 +3034,25 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
   }
 
   for (const x of [2.1, length - 2.1]) {
-    chunk(4.44, 7.7, 7, granite, x, 3.56, 0);
-    chunk(4.62, 0.32, 7.38, coping, x, 7.21, 0);
-    chunk(4.52, 0.22, 7.12, coping, x, 2.2, 0);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(4.44, 7.7, 7), towerStone);
+    body.position.set(x, 3.56, 0);
+    mapStoneCourses(body.geometry, body.position.y);
+    body.castShadow = body.receiveShadow = true;
+    bridge.add(body);
+    anchorWalls.add(body);
+    cameraSolids.push(
+      body,
+      chunk(4.62, 0.32, 7.38, coping, x, 7.21, 0),
+      chunk(4.52, 0.22, 7.12, coping, x, 2.2, 0)
+    );
+    solidFootprint(x, [[-2.26, -3.56], [2.26, -3.56], [2.26, 3.56], [-2.26, 3.56]]);
   }
   for (const end of [0, length]) {
     for (const z of [-3.22, -0.43, 0.43, 3.22]) {
       chunk(0.76, 0.82, 0.54, granite, end, deckY + 0.15, z);
     }
   }
-  chunk(length, 0.54, 5.65, iron, length / 2, deckY - 0.23, 0);
+  cameraSolids.push(chunk(length, 0.54, 5.65, iron, length / 2, deckY - 0.23, 0));
   chunk(length, 0.17, 5.48, 0xa9936f, length / 2, deckY + 0.08, 0);
   chunk(length, 0.39, 0.89, 0xb4a07d, length / 2, deckY + 0.29, 0);
   // Only the thick main cables need round geometry. The hangers, diagonal
@@ -2983,6 +3099,23 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
   const lines = new THREE.BufferGeometry();
   lines.setAttribute('position', new THREE.Float32BufferAttribute(steelwork, 3));
   bridge.add(new THREE.LineSegments(lines, new THREE.LineBasicMaterial({color: 0x586669})));
+
+  // Raycast the actual spans and arch openings. The proxy survives the
+  // scene bake without costing a draw call or blocking the ground below.
+  bridge.updateMatrixWorld(true);
+  const parts = cameraSolids.map(mesh => {
+    const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    if (anchorWalls.has(mesh)) {
+      const { width, depth } = mesh.geometry.parameters;
+      g.scale((width + 0.92) / width, 1, (depth + 0.92) / depth);
+    }
+    return g.applyMatrix4(mesh.matrixWorld);
+  });
+  bridgeCameraMesh = new THREE.Mesh(mergeGeometries(parts), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  bridgeCameraMesh.visible = false;
+  occluders.push(bridgeCameraMesh);
+  for (const g of parts) g.dispose();
+
 }
 
 /* ---------------- piers & ships ---------------- */
@@ -4835,6 +4968,26 @@ const _lookGoal = new THREE.Vector3();
 const _head = new THREE.Vector3();
 const _toCam = new THREE.Vector3();
 
+// Limit the target and the eased camera along their actual sightlines.
+// Only boxes overlapping this short segment in plan need a ray/box test.
+const wallContact = new THREE.Vector3();
+const bridgeContacts = [];
+function firstBuildingDistance(ray, length) {
+  const endX = ray.origin.x + ray.direction.x * length;
+  const endZ = ray.origin.z + ray.direction.z * length;
+  const left = Math.min(ray.origin.x, endX), right = Math.max(ray.origin.x, endX);
+  const top = Math.min(ray.origin.z, endZ), bottom = Math.max(ray.origin.z, endZ);
+  let closest = Infinity;
+  for (const box of buildingCameraBoxes) {
+    if (box.min.x > right || box.max.x < left || box.min.z > bottom || box.max.z < top) continue;
+    if (ray.intersectBox(box, wallContact)) {
+      const d = ray.origin.distanceTo(wallContact);
+      if (d <= length && d < closest) closest = d;
+    }
+  }
+  return closest;
+}
+
 function moveInput() {
   let mx = 0, mz = 0;
   if (keys.KeyW || keys.ArrowUp) mz -= 1;
@@ -4871,6 +5024,19 @@ function collide(px, pz) {
       if (d < c.r) {
         px = d > 1e-6 ? c.x + (dx / d) * c.r : c.x + c.r;
         pz = d > 1e-6 ? c.z + (dz / d) * c.r : c.z;
+        hit = true;
+      }
+    }
+    for (const planes of convexColliders) {
+      let nearest = null, depth = Infinity;
+      for (const plane of planes) {
+        const d = plane.limit - plane.nx * px - plane.nz * pz;
+        if (d <= 1e-7) { nearest = null; break; }
+        if (d < depth) { depth = d; nearest = plane; }
+      }
+      if (nearest) {
+        px += nearest.nx * depth;
+        pz += nearest.nz * depth;
         hit = true;
       }
     }
@@ -5139,7 +5305,21 @@ function animate() {
     camRay.set(_head, _toCam);
     camRay.far = fullDist;
     const blocked = camRay.intersectObjects(occluders, false);
-    const targetDist = blocked.length ? Math.max(2.2, blocked[0].distance - 0.5) : fullDist;
+    const firstHit = blocked[0];
+    const buildingDistance = firstBuildingDistance(camRay.ray, fullDist);
+    const obstruction = Math.min(buildingDistance, firstHit?.distance ?? Infinity);
+    let targetDist = Math.min(fullDist, Math.max(2.2, obstruction - 0.5));
+    const atWall = buildingDistance === obstruction ||
+      (firstHit?.object === bridgeCameraMesh && Math.abs(firstHit.face.normal.y) < 0.3);
+    if (atWall && obstruction < 3.4) {
+      // With the walker's back to a wall there is no room for a normal
+      // chase shot. Rise along the face, keeping him in frame.
+      const clearance = Math.max(0, obstruction - 0.55);
+      _toCam.multiplyScalar(clearance);
+      _toCam.y += 3.4 - obstruction;
+      targetDist = _toCam.length();
+      _toCam.normalize();
+    }
     // ease the occlusion pull-in: snap in quickly, recover gently, never pop
     const k = targetDist < cam.smoothDist ? Math.min(1, dt * 14) : Math.min(1, dt * 3);
     cam.smoothDist += (targetDist - cam.smoothDist) * k;
@@ -5151,6 +5331,17 @@ function animate() {
   }
   const camK = 1 - Math.pow(0.0008, dt);
   camera.position.lerp(_camPos, camK);
+  if (!chartView && !finale) {
+    // An orbit or a sudden turn can put the interpolated camera behind
+    // a different corner. Keep it on the walker's side of that surface.
+    _toCam.subVectors(camera.position, _head);
+    camRay.far = _toCam.length();
+    camRay.set(_head, _toCam.normalize());
+    bridgeContacts.length = 0;
+    camRay.intersectObject(bridgeCameraMesh, false, bridgeContacts);
+    const limit = Math.min(firstBuildingDistance(camRay.ray, camRay.far), bridgeContacts[0]?.distance ?? Infinity);
+    if (limit < camRay.far) camera.position.copy(_head).addScaledVector(_toCam, Math.max(0, limit - camera.near));
+  }
   lookTarget.lerp(_lookGoal, camK);
   camera.lookAt(lookTarget);
   const fv = FOG_VIEWS[state.view];

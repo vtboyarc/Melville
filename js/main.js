@@ -2406,9 +2406,11 @@ function makeFigure(lady) {
     function panel(color, points) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3));
-      geo.setIndex([0, 1, 2, 0, 2, 3]);
+      const [a, b, c] = points;
+      const facing = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      geo.setIndex(facing >= 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2]);
       geo.computeVertexNormals();
-      part(geo, color, 0, 0, 0).material.side = THREE.DoubleSide;
+      part(geo, color, 0, 0, 0);
     }
     panel(0xddd1b9, [[-0.15, 2.52, 0.23], [-0.10, 2.38, 0.354],
       [0, 2.12, 0.30], [0.15, 2.52, 0.23]]);

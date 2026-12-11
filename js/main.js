@@ -3,9 +3,12 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SITES, EPILOGUE } from './sites.js';
 import { audio } from './audio.js';
-import { graniteSetts, bluestoneFlags } from './paving.js';
+import { buildWharves } from './wharves.js';
+import { harborMirror } from './reflections.js';
+import { draftHorse, wagonWheel, houseEntrance } from './street-details.js';
+import { graniteSetts, bluestoneFlags, pave, surfaceTile, shadeGround, walkingSurface } from './paving.js';
 import { makeShipMaterials } from './ship-materials.js';
-import { parkTree, promenadeLamp, lightGasLamps } from './park-details.js';
+import { parkTree, streetLighting, lightGasLamps } from './park-details.js';
 
 /* ============================================================
    Melville's Manhattan — a walkable chart of the author's city
@@ -46,18 +49,24 @@ const ISLAND = [
 const LIBERTY = { x: -44, z: 109.5 };
 const CASTLE_GARDEN = { x: -13.5, z: 82.5 }; // up the west shore, clear of the view to the statue
 const START = { x: -1, z: 91 };               // where the walker steps ashore: the head of the Battery landing
+// The deck mesh and walk limits share dimensions. Keep boots just inside
+// the rim, leaving the landward end open where the boards meet the quay.
+function deck(x, z, len, wide, alongX = true) {
+  const dx = (alongX ? len : wide) / 2 - 0.2;
+  const dz = (alongX ? wide : len) / 2 - 0.2;
+  return { x, z, len, wide, alongX, x0: x - dx, x1: x + dx, z0: z - dz, z1: z + dz, planks: true };
+}
+const GANSEVOORT = deck(-49, -12, 18, 6);
+const EAST_PIER = deck(49, -95, 18, 6);
 const LANDINGS = {
-  battery: { pier: { x0: -3, x1: 1, z0: 93, z1: 103.3 }, gangway: [-1.3, 101.6], ashore: [-1.8, 101.5], berth: [-8.1, 101.5] },
-  bedloes: { pier: { x0: -35, x1: -30.25, z0: 102.2, z1: 105.8 }, gangway: [-32, 104], ashore: [-31.5, 104], berth: [-25.15, 104] },
+  battery: { pier: deck(-1, 98.5, 10, 4, false), gangway: [-1.3, 101.6], ashore: [-1.8, 101.5], berth: [-8.1, 101.5] },
+  bedloes: { pier: deck(-32.65, 104, 5.2, 4), gangway: [-32, 104], ashore: [-31.5, 104], berth: [-25.15, 104] },
 };
 
 // Walkable rectangles besides the island itself: the two customs piers,
 // the two landings, and Bedloe's Island. `planks` are wood underfoot.
 const WALK_RECTS = [
-  { x0: -58, x1: -39, z0: -15.5, z1: -8.5, planks: true },  // Gansevoort pier
-  { x0: 39, x1: 58, z0: -98.5, z1: -91.5, planks: true },   // East River pier
-  { ...LANDINGS.battery.pier, planks: true },
-  { ...LANDINGS.bedloes.pier, planks: true },
+  GANSEVOORT, EAST_PIER, LANDINGS.battery.pier, LANDINGS.bedloes.pier,
   { x0: LIBERTY.x - 9.1, x1: LIBERTY.x + 9.1, z0: LIBERTY.z - 8.6, z1: LIBERTY.z + 8.6 }, // Bedloe's Island, inside its seawall
 ];
 
@@ -148,11 +157,11 @@ const grassMat = (() => {
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
-  return new THREE.MeshLambertMaterial({ map: tex });
+  return new THREE.MeshLambertMaterial({ map: surfaceTile('grass_ground', tex), color: 0xd8ffbf });
 })();
 
-// The procedural cloud field also supplies a sky while the painted study
-// loads. Both versions use the same dome and one texture sample per pixel.
+// The gradient sky works on its own while the painting loads. Only pay
+// for the procedural clouds if the local panorama fails to load.
 function makeCloudMap() {
   const w = 1024, h = 256;
   const [cv, ctx] = canvas2d(w, h);
@@ -193,7 +202,7 @@ function makeCloudMap() {
 }
 
 const skyUniforms = {
-  clouds: { value: makeCloudMap() }, drift: { value: 0 },
+  clouds: { value: null }, drift: { value: 0 },
   painted: { value: false }, warmth: { value: 0 },
   zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() },
   cloudShade: { value: new THREE.Color() }, cloudLight: { value: new THREE.Color() },
@@ -201,10 +210,10 @@ const skyUniforms = {
 new THREE.TextureLoader().load(new URL('../assets/harbor-sky.webp', import.meta.url).href, (painting) => {
   painting.wrapS = THREE.RepeatWrapping;
   painting.colorSpace = THREE.SRGBColorSpace;
-  const fallback = skyUniforms.clouds.value;
   skyUniforms.clouds.value = painting;
   skyUniforms.painted.value = true;
-  fallback.dispose();
+}, undefined, () => {
+  skyUniforms.clouds.value = makeCloudMap();
 });
 const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), new THREE.ShaderMaterial({
   uniforms: skyUniforms, side: THREE.BackSide, depthWrite: false,
@@ -246,7 +255,9 @@ const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), new THREE.Shad
       #include <colorspace_fragment>
     }`,
 }));
-sky.renderOrder = -100;
+// Opaque streets and buildings prime the depth buffer before the expensive
+// water and sky shaders run. The sky stays behind all transparent sprites.
+sky.renderOrder = 2;
 sky.frustumCulled = false;
 scene.add(sky);
 
@@ -258,14 +269,19 @@ function setSky(warmth) {
     .forEach((u, i) => u.value.lerpColors(SKY_DAY[i], SKY_DUSK[i], warmth));
 }
 setSky(0);
-scene.fog = new THREE.Fog(0xe2d4b7, 110, 300);
-const FOG_VIEWS = { street: { near: 110, far: 300 }, chart: { near: 600, far: 1300 } };
+const FOG_VIEWS = { street: { near: 22, far: 158 }, chart: { near: 600, far: 1300 } };
+scene.fog = new THREE.Fog(0xe1ddd1, FOG_VIEWS.street.near, FOG_VIEWS.street.far);
 
 // Image-based environment so window glass and water pick up reflections.
 try {
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  pmrem.dispose();
+  const room = new RoomEnvironment();
+  try {
+    scene.environment = pmrem.fromScene(room, 0.04).texture;
+  } finally {
+    room.dispose();
+    pmrem.dispose();
+  }
 } catch {
   // reflections are a nicety; the scene works without them
 }
@@ -294,7 +310,12 @@ const buildingCameraBoxes = []; // padded street walls and their projecting awni
 const hemi = new THREE.HemisphereLight(0xdae5ea, 0xc6b59c, 1.32);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffe0ac, 2.6);
-const SUN_OFFSET = new THREE.Vector3(-28, 72, 88); // from whatever the light is aimed at, up to the light
+// The disc in the sky and the shadow camera follow the same setting sun.
+// Leave room behind the chart focus for buildings at the southern tip.
+const SUN_DIR_DAY = new THREE.Vector3(-28, 72, 88).normalize();
+const SUN_DIR_DUSK = new THREE.Vector3(-28, 25, 88).normalize();
+const SUN_DISTANCE = 175;
+const SUN_OFFSET = SUN_DIR_DAY.clone().multiplyScalar(SUN_DISTANCE);
 sun.position.copy(SUN_OFFSET);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -305,9 +326,7 @@ sun.shadow.radius = 3;
 scene.add(sun);
 scene.add(sun.target);
 
-// The sun never changes its bearing, so the shadow camera's own sideways
-// and upward axes are fixed in the world. They are what its frustum is
-// measured along — which is not the island's east and north.
+// The sun keeps its bearing at dusk. Only its elevation changes.
 const SHADOW_RIGHT = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN_OFFSET).normalize();
 const SHADOW_UP = new THREE.Vector3().crossVectors(SUN_OFFSET, SHADOW_RIGHT).normalize();
 const CHART_FOCUS = new THREE.Vector3(0, 0, 4); // the middle of everything the chart shows
@@ -319,7 +338,7 @@ const shadowTexel = { x: 1, y: 1 }; // world units per shadow-map texel, along t
 // islands and the tallest tower — wherever the walker happens to stand.
 function applyShadowFrustum(view) {
   const c = sun.shadow.camera;
-  let halfW = 55, halfH = 75;
+  let halfW = 42, halfH = 51;
   if (view === 'chart') {
     halfW = halfH = 0;
     const corner = new THREE.Vector3();
@@ -331,6 +350,7 @@ function applyShadowFrustum(view) {
   }
   c.left = -halfW; c.right = halfW; c.top = halfH; c.bottom = -halfH;
   c.updateProjectionMatrix();
+  sun.shadow.needsUpdate = true;
   shadowTexel.x = (2 * halfW) / sun.shadow.mapSize.x;
   shadowTexel.y = (2 * halfH) / sun.shadow.mapSize.y;
 }
@@ -371,7 +391,7 @@ function pointInPoly(x, z, poly = ISLAND) {
 
 // on a pier's or a landing's planking, rather than on the ground
 function onPlanks(x, z) {
-  return !pointInPoly(x, z) && WALK_RECTS.some((r) => r.planks && x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
+  return WALK_RECTS.some((r) => r.planks && x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
 }
 
 function isWalkable(x, z) {
@@ -418,7 +438,7 @@ function nearDowntownPath(x, z, d = 2.8) {
 }
 
 function addCollider(cx, cz, w, d, pad = 0.7) {
-  colliders.push({ x0: cx - w / 2 - pad, x1: cx + w / 2 + pad, z0: cz - d / 2 - pad, z1: cz + d / 2 + pad });
+  colliders.push({ pad, x0: cx - w / 2 - pad, x1: cx + w / 2 + pad, z0: cz - d / 2 - pad, z1: cz + d / 2 + pad });
 }
 
 function lambert(color, opts = {}) {
@@ -612,10 +632,12 @@ function rippleTexture() {
 const waterUniforms = {
   uTime: { value: 0 },
   uShore: { value: shoreField.tex },
+  uReflection: { value: null },
+  uReflectionStrength: { value: 0 },
   uRipples: { value: rippleTexture() },
   uShoreOrigin: { value: shoreField.origin },
   uShoreSize: { value: shoreField.size },
-  uShallow: { value: new THREE.Color(0x72a391) },
+  uShallow: { value: new THREE.Color(0x56837b) },
   uSkyTint: { value: WATER_SKY_DAY.clone() },
 };
 // Retain a 2.5-unit wave grid wherever the walker and vessels can reach.
@@ -626,21 +648,37 @@ function spreadWaterGrid(value, inner, edge, extent) {
   return value + Math.sign(value) * (extent - edge) * extra * extra;
 }
 function makeWaterGrid(columns, rows) {
-  const grid = new THREE.PlaneGeometry(320, 390, columns, rows);
+  const grid = new THREE.PlaneGeometry(260, 330, columns, rows);
   grid.rotateX(-Math.PI / 2);
   const vertices = grid.getAttribute('position');
   for (let i = 0; i < vertices.count; i++) {
-    vertices.setX(i, spreadWaterGrid(vertices.getX(i), 85, 160, 300));
-    vertices.setZ(i, spreadWaterGrid(vertices.getZ(i), 140, 195, 320));
+    vertices.setX(i, spreadWaterGrid(vertices.getX(i), 85, 130, 340));
+    vertices.setZ(i, spreadWaterGrid(vertices.getZ(i), 137, 165, 360));
   }
+  // Omit cells buried completely inside a quay. The bounding circle
+  // test protects narrow channels, sloping edges and the Battery point.
+  const wet = [];
+  const slabs = Object.values(OUTER_LAND).filter(r => r !== OUTER_LAND.governors);
+  for (let j = 0; j < rows; j++) {
+    const z0 = vertices.getZ(j * (columns + 1)) + WATER_Z;
+    const z1 = vertices.getZ((j + 1) * (columns + 1)) + WATER_Z;
+    for (let i = 0; i < columns; i++) {
+      const x0 = vertices.getX(i), x1 = vertices.getX(i + 1);
+      if (slabs.some(r => x0 >= r.x0 && x1 <= r.x1 && z0 >= r.z0 && z1 <= r.z1)) continue;
+      const x = (x0 + x1) / 2, z = (z0 + z1) / 2;
+      if (pointInPoly(x, z) && shoreDistance(x, z) > Math.hypot(x1 - x0, z1 - z0) / 2) continue;
+      const a = j * (columns + 1) + i, b = a + columns + 1;
+      wet.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  grid.setIndex(wet);
   grid.computeBoundingSphere();
   return grid;
 }
 const waterMat = new THREE.MeshStandardMaterial({
-  color: 0x315f68, // the grey-green of the harbor, not a swimming pool
-  roughness: 0.3,
+  color: 0x244a54,
+  roughness: 0.21,
   metalness: 0.05,
-  flatShading: true, // normals come from screen derivatives, so displacement needs no recompute
   envMapIntensity: 0.3, // the room reflection washes the water pale if left strong; the sky tint below does that job
 });
 waterMat.onBeforeCompile = (shader) => {
@@ -651,9 +689,22 @@ waterMat.onBeforeCompile = (shader) => {
       uniform vec2 uShoreOrigin;
       uniform vec2 uShoreSize;
       ${waterWaveGLSL}
+      varying vec4 vProjected;
       varying float vCrest;
       varying vec2 vWaterXZ;
       varying vec2 vShoreUv;`)
+    // Smooth normals from the three wave slopes, independent of the size
+    // of each triangle. This also keeps the overhead chart free of facets.
+    .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+      vec2 swell = position.xz * vec2(.09, .07) + uTime * vec2(.9, .7);
+      vec2 chop = position.xz * vec2(.23, .19) + uTime * vec2(-1.6, 1.2);
+      vec2 slope = .42 * vec2(.09, -.07) * vec2(cos(swell.x) * cos(swell.y), sin(swell.x) * sin(swell.y))
+                 + .16 * vec2(.23, .19) * vec2(cos(chop.x) * sin(chop.y), sin(chop.x) * cos(chop.y))
+                 + .07 * vec2(.41, .37) * cos(dot(position.xz, vec2(.41, .37)) + uTime * 2.1);
+      slope *= 1. - smoothstep(35., 115., cameraPosition.y);
+      objectNormal = normalize(vec3(-slope.x, 1., -slope.y));`)
+    .replace('#include <project_vertex>', `#include <project_vertex>
+      vProjected = gl_Position;`)
     .replace('#include <begin_vertex>', `#include <begin_vertex>
       float wave = waterWave(transformed.xz, uTime);
       transformed.y += wave;
@@ -663,10 +714,12 @@ waterMat.onBeforeCompile = (shader) => {
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <common>', `#include <common>
       uniform float uTime;
-      uniform sampler2D uShore;
+      uniform sampler2D uShore, uReflection;
+      uniform float uReflectionStrength;
       uniform sampler2D uRipples;
       uniform vec3 uShallow;
       uniform vec3 uSkyTint;
+      varying vec4 vProjected;
       varying float vCrest;
       varying vec2 vWaterXZ;
       varying vec2 vShoreUv;`)
@@ -678,29 +731,39 @@ waterMat.onBeforeCompile = (shader) => {
       diffuseColor.rgb = mix(diffuseColor.rgb, uShallow, shoal * shoal * 0.62);
       // Wind combs the crests into short, broken threads. Fade fine detail
       // with viewing distance to keep the bird's-eye chart free of shimmer.
-      float detail = 1.0 - smoothstep(22.0, 95.0, length(vViewPosition));
+      float detail = 1.0 - smoothstep(36.0, 115.0, length(vViewPosition));
       vec2 windward = mat2(0.8, 0.6, -0.6, 0.8) * vWaterXZ;
       vec3 windA = texture2D(uRipples, vWaterXZ * 0.056 + uTime * vec2(0.007, -0.011)).rgb * 2. - 1.;
-      vec3 windB = texture2D(uRipples, windward * 0.091 + uTime * vec2(-0.013, 0.006)).rgb * 2. - 1.;
+      vec3 windB = texture2D(uRipples, windward * 0.187 + uTime * vec2(-0.013, 0.006)).rgb * 2. - 1.;
       float chop = 0.65 * windA.b + 0.35 * windB.b;
       float brokenCrest = smoothstep(0.56, 0.97, chop) * smoothstep(0.24, 0.84, vCrest);
       diffuseColor.rgb *= 0.88 + 0.18 * vCrest + 0.035 * detail * chop;
-      diffuseColor.rgb += vec3(0.05, 0.06, 0.052) * brokenCrest * detail;`)
+      // Let the moving surface carry the broken fringe of foam at each quay.
+      float wash = smoothstep(.84, 1., shoal) * smoothstep(.06, .72, chop + .24 * vCrest);
+      diffuseColor.rgb += vec3(.29, .32, .30) * (wash + .18 * brokenCrest) * detail;`)
     // Cross-ripples turn the reflecting normal in two directions. This
     // breaks sunlight into moving flecks instead of painting stripes on
     // the water. Beyond the near shore only the broad swell remains.
     .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-      vec2 slope = 0.105 * windA.rg + 0.055 * mat2(0.8, -0.6, 0.6, 0.8) * windB.rg;
+      vec2 slope = 0.165 * windA.rg + 0.092 * mat2(0.8, -0.6, 0.6, 0.8) * windB.rg;
       normal = normalize(normal + mat3(viewMatrix) * vec3(slope.x, 0., slope.y) * detail);`)
     // seen at a glancing angle water is a mirror: each facet takes on the
     // sky by how far it tilts away from the eye, so the harbor deepens at
     // the walker's feet and silvers toward the horizon
     .replace('#include <opaque_fragment>', `
       float glance = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 4.0);
-      outgoingLight = mix(outgoingLight, uSkyTint, glance * 0.72);
+      outgoingLight = mix(outgoingLight, uSkyTint, glance * (0.61 + 0.25 * chop * detail));
+      if (uReflectionStrength > 0.) {
+        vec2 screen = .5 + .5 * vProjected.xy / vProjected.w;
+        vec2 wobble = vec2(slope.x * .053, chop * .051 + .017 * vCrest + .048 * windB.g);
+        vec4 mirror = texture2D(uReflection, screen + wobble * detail);
+        float amount = uReflectionStrength * (.18 + .47 * glance) * detail;
+        outgoingLight = outgoingLight * (1. - mirror.a * amount) + mirror.rgb * amount;
+      }
       #include <opaque_fragment>`);
 };
-const water = new THREE.Mesh(makeWaterGrid(128, 156), waterMat);
+const water = new THREE.Mesh(makeWaterGrid(104, 132), waterMat);
+water.renderOrder = 1;
 water.position.set(0, WATER_Y, WATER_Z);
 water.receiveShadow = true;
 scene.add(water);
@@ -715,47 +778,7 @@ function extrudeLand(points, topColor, sideColor, depth = 1.8) {
   return mesh;
 }
 
-extrudeLand(ISLAND, COLORS.islandTop, COLORS.islandSide);
-
-// Surf: a ribbon of foam breaking along the island's shore, scrolling in
-// toward the land and breathing with the swell.
-const foam = (() => {
-  const [cv, c] = canvas2d(128, 64);
-  const g = c.createLinearGradient(0, 64, 0, 0); // bright at the shore (canvas bottom = v 0)
-  g.addColorStop(0, 'rgba(255,253,245,0.9)');
-  g.addColorStop(0.4, 'rgba(255,253,245,0.35)');
-  g.addColorStop(1, 'rgba(255,253,245,0)');
-  c.fillStyle = g;
-  c.fillRect(0, 0, 128, 64);
-  c.fillStyle = 'rgba(255,255,255,0.55)';
-  for (let i = 0; i < 40; i++) c.fillRect(Math.random() * 128, 20 + Math.random() * 44, 2 + Math.random() * 10, 1.5);
-  c.fillStyle = 'rgba(74,115,119,0.4)'; // gaps, in the water's own colour
-  for (let i = 0; i < 30; i++) c.fillRect(Math.random() * 128, 34 + Math.random() * 30, 3 + Math.random() * 8, 2);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  const pos = [], uv = [], idx = [];
-  const W = 1.5;
-  for (let i = 0; i < ISLAND.length; i++) {
-    const [ax, az] = ISLAND[i], [bx, bz] = ISLAND[(i + 1) % ISLAND.length];
-    const len = Math.hypot(bx - ax, bz - az);
-    let nx = -(bz - az) / len, nz = (bx - ax) / len; // a perpendicular, flipped if it points inland
-    if (pointInPoly((ax + bx) / 2 + nx * 0.5, (az + bz) / 2 + nz * 0.5)) { nx = -nx; nz = -nz; }
-    const base = pos.length / 3;
-    pos.push(ax, -0.2, az, bx, -0.2, bz, bx + nx * W, -0.2, bz + nz * W, ax + nx * W, -0.2, az + nz * W);
-    uv.push(0, 0, len / 4, 0, len / 4, 1, 0, 1);
-    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  geo.setIndex(idx);
-  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0.7 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.renderOrder = 1;
-  scene.add(mesh);
-  return { mat, tex };
-})();
+const manhattan = extrudeLand(ISLAND, COLORS.islandTop, COLORS.islandSide);
 
 // Outer shores: New Jersey and Brooklyn, as plainer paper slabs.
 function landSlab(r, h, y) {
@@ -763,8 +786,11 @@ function landSlab(r, h, y) {
   m.receiveShadow = true;
   return m;
 }
-landSlab(OUTER_LAND.jersey, 2, -0.9);
-landSlab(OUTER_LAND.brooklyn, 2, -0.9);
+const banks = [
+  { shore: OUTER_LAND.jersey, face: 1, count: 16 },
+  { shore: OUTER_LAND.brooklyn, face: -1, count: 14 },
+];
+for (const bank of banks) bank.slab = landSlab(bank.shore, 2, -0.9);
 // The far western shore continues beyond the edges of the street chart.
 // Three low ridges make the harbor horizon visible through the salt haze.
 {
@@ -792,47 +818,19 @@ landSlab(OUTER_LAND.brooklyn, 2, -0.9);
   scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })));
 }
 
-// Long brick stores and sail lofts line the working waterfront across the
-// rivers. Their gables, doors, stacks and loading booms read in silhouette.
-const storeColors = [0x99765e, 0xa78a74, 0x8d7267, 0xb39e80];
-for (const [shore, face, count] of [[OUTER_LAND.jersey, 1, 16], [OUTER_LAND.brooklyn, -1, 14]]) {
-  const quay = face > 0 ? shore.x1 : shore.x0;
-  const x = quay - face * 4;
-  for (let i = 0; i < count; i++) {
-    const z = shore.z0 + 7 + i * (shore.z1 - shore.z0 - 14) / (count - 1);
-    const width = 4.6 + (i * 7 % 4), height = 2.5 + (i * 3 % 5) * 0.6;
-    box(6, height, width, storeColors[i % storeColors.length], x, height / 2, z, scene, false);
-    for (const side of [-1, 1]) {
-      const roof = box(6.5, 0.18, width * 0.56, 0x626765, x, height + width * 0.08, z + side * width / 4, scene, false);
-      roof.rotation.x = side * 0.32;
-    }
-    for (const offset of [-0.28, 0, 0.28]) {
-      box(0.08, 1.3, 0.67, 0x514a42, x + face * 3, height - 0.94, z + width * offset, scene, false);
-    }
-    if (i % 3 === 1) {
-      box(0.75, height + 4, 0.8, 0x705f54, x - face * 1.7, height / 2 + 2, z + width / 4, scene, false);
-      const foot = new THREE.Vector3(quay, 0, z - width * 0.57);
-      cylBetween(foot, foot.clone().add(new THREE.Vector3(0, 6, 0)), 0.12, COLORS.woodDark);
-      cylBetween(foot.clone().setY(1.5), foot.clone().add(new THREE.Vector3(2.8 * face, 4.4, 0)), 0.11, COLORS.woodDark);
-    }
-  }
-}
-
 waterLabel('HUDSON RIVER', -58, 8, -Math.PI / 2);
 waterLabel('EAST RIVER', 50, -42, -Math.PI / 2, 34);
-waterLabel('NEW JERSEY', -92, -40, 0, 36);
-waterLabel('BROOKLYN', 92, 50, 0, 34);
+waterLabel('NEW JERSEY', -127, -40, 0, 52);
+waterLabel('BROOKLYN', 120, 50, 0, 48);
 waterLabel('THE BATTERY', 5, 113, 0, 30); // south of the boat's crossing
 
 /* ---------------- streets ---------------- */
 
-// Belgian-block paving, drawn once and tiled: small granite setts in
-// staggered courses, each a slightly different stone, worn paler along
-// the crown of the block and dark in the joints.
-const cobbleTex = graniteSetts();
+// Belgian blocks with a hand-drawn fallback for the local stone tile.
+const cobbleTex = surfaceTile('cobblestone_floor_05', graniteSetts());
 const streetMat = new THREE.MeshStandardMaterial({
-  map: cobbleTex, roughness: 0.95, envMapIntensity: 0.12,
-  bumpMap: cobbleTex, bumpScale: 0.035,
+  map: cobbleTex, roughness: 0.83, envMapIntensity: 0.16,
+  bumpMap: cobbleTex, bumpScale: 0.065,
 });
 
 function scaleUV(geo, ru, rv) {
@@ -845,11 +843,11 @@ function scaleUV(geo, ru, rv) {
 const streetGeos = [];
 function streetPlane(len, wide, cx, y, cz, { alongX = true, rotY = 0 } = {}) {
   const geo = alongX ? new THREE.PlaneGeometry(len, wide) : new THREE.PlaneGeometry(wide, len);
-  scaleUV(geo, (alongX ? len : wide) / 3.2, (alongX ? wide : len) / 3.2);
+  scaleUV(geo, (alongX ? len : wide) / 2.75, (alongX ? wide : len) / 2.75);
   geo.rotateX(-Math.PI / 2);
   if (rotY) geo.rotateY(rotY);
   geo.translate(cx, y, cz);
-  streetGeos.push(geo);
+  pave(streetGeos, geo, ISLAND);
 }
 
 // Split the span [a, b] of a road whose centre line sits at `line` on the
@@ -910,6 +908,8 @@ for (const x of AVENUES) {
 // Third Avenue itself, under the El: the pillars stand in the roadway.
 addAvenue(EL_X, -108, -1);
 
+const groundSurfaces = [grassMat, streetMat];
+
 // Bluestone sidewalks flanking every paved street and avenue. They stop at
 // each crossing: a street's sidewalk runs up to the avenue's kerb and turns
 // the corner there, and the avenue's picks up again on the far side of the
@@ -924,7 +924,7 @@ addAvenue(EL_X, -108, -1);
     scaleUV(geo, (alongX ? len : WALK_W) / 1.9, (alongX ? WALK_W : len) / 1.9);
     geo.rotateX(-Math.PI / 2);
     geo.translate(alongX ? (a + b) / 2 : cx, 0.085, alongX ? cz : (a + b) / 2);
-    geos.push(geo);
+    pave(geos, geo, ISLAND);
   }
   const streetReach = STREET_WALK + WALK_W / 2; // a street and its sidewalks, from the centre line
   for (const s of streetSegs) {
@@ -966,7 +966,7 @@ addAvenue(EL_X, -108, -1);
         scaleUV(geo, (gap + 0.1) / 1.9, (z1 - z0) / 1.9);
         geo.rotateX(-Math.PI / 2);
         geo.translate(mx, 0.08, (z0 + z1) / 2);
-        geos.push(geo);
+        pave(geos, geo, ISLAND);
       }
     }
   }
@@ -976,6 +976,7 @@ addAvenue(EL_X, -108, -1);
   );
   mesh.receiveShadow = true;
   scene.add(mesh);
+  groundSurfaces.push(mesh.material);
 }
 for (const path of DOWNTOWN_PATHS) {
   for (let i = 0; i < path.length - 1; i++) {
@@ -1480,6 +1481,14 @@ function makeGroundMaps(kind) {
       btx.fillRect(x, y, 1.5, 16);
     }
   }
+  // Soot under the beltcourse and splash staining at the pavement edge.
+  const grime = ctx.createLinearGradient(0, 0, 0, CH);
+  grime.addColorStop(0, 'rgba(39,27,21,.46)');
+  grime.addColorStop(.12, 'rgba(39,27,21,0)');
+  grime.addColorStop(.73, 'rgba(39,27,21,0)');
+  grime.addColorStop(1, 'rgba(35,29,23,.53)');
+  ctx.fillStyle = grime;
+  ctx.fillRect(0, 0, CW, CH);
   const map = new THREE.CanvasTexture(cv);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
@@ -1977,7 +1986,9 @@ function fortWall(radius, height, depot = false) {
 // The Statue of Liberty (1886) — five years old, her copper still brown.
 {
   const lx = LIBERTY.x, lz = LIBERTY.z;
-  landSlab(OUTER_LAND.bedloes, 1.6, -0.8); // Bedloe's Island, its top level with the Battery's: it is walked on
+  const island = landSlab(OUTER_LAND.bedloes, 1.6, -0.8);
+  island.material = manhattan.material[0];
+  scaleUV(island.geometry, 3.8, 3.6);
   // the star-shaped ramparts of Fort Wood
   const starPts = [];
   for (let i = 0; i < 22; i++) {
@@ -2289,24 +2300,17 @@ function fortWall(radius, height, depot = false) {
   }
   const bronze = lambert(0x3a4138);
   box(3, 2.2, 2, 0xb9ad97, -2, 1.2, -40); // pedestal
-  const hb = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.8, 2.3), bronze);
-  hb.position.set(-2, 3.1, -40);
-  hb.castShadow = true;
-  const neckW = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.85, 0.48), bronze);
-  neckW.position.set(-2, 3.7, -39.15);
-  neckW.rotation.x = 0.5;
-  const headW = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.7), bronze);
-  headW.position.set(-2, 4.05, -38.8);
-  scene.add(hb, neckW, headW);
-  for (const [lx2, lz2] of [[-2.24, -40.85], [-1.76, -40.85], [-2.24, -39.3], [-1.76, -39.3]]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.95, 0.14), bronze);
-    leg.position.set(lx2, 2.65, lz2);
-    scene.add(leg);
-  }
+  const washington = draftHorse(true);
+  washington.position.set(-2, 2.3, -40);
+  scene.add(washington);
   const rider = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 1.05, 7), bronze);
-  rider.position.set(-2, 4.0, -40.35);
+  rider.position.set(-2, 4.35, -40.12);
   const riderHead = new THREE.Mesh(new THREE.SphereGeometry(0.18, 7, 6), bronze);
-  riderHead.position.set(-2, 4.7, -40.35);
+  riderHead.position.set(-2, 5.0, -40.12);
+  for (const side of [-1, 1]) {
+    box(.16, .79, .21, 0x3a4138, -2 + side * .36, 3.76, -40.03).rotation.x = -.2;
+    box(.13, .13, .82, 0x3a4138, -2 + side * .2, 4.53, -39.75).rotation.x = side * .35;
+  }
   scene.add(rider, riderHead);
   addCollider(-2, -40, 3, 2);
   landmarkInfo('Union Square', 1839,
@@ -2406,6 +2410,7 @@ roofGeos.forEach((geos, i) => {
 });
 
 /* ---------------- gas lamps ---------------- */
+const lamps = [];
 {
   const lampSpots = [];
   for (const x of AVENUES) {
@@ -2416,7 +2421,7 @@ roofGeos.forEach((geos, i) => {
   for (const [lx, lz] of lampSpots) {
     if (!pointInPoly(lx, lz) || inClearZone(lx, lz)) continue;
     if (Math.random() < 0.5) continue;
-    scene.add(promenadeLamp(lx, lz));
+    lamps.push([lx, lz]);
     addCollider(lx, lz, 0.2, 0.2, 0.14);
   }
 
@@ -2541,6 +2546,7 @@ function makeFigure(lady) {
     cloth([[0.274, head + 0.265], [0.272, head + 0.33]], coat, -0.012, 0.95);
   }
   g.scale.setScalar(0.52);
+  g.userData.wardrobe = { lady, coat, skin, dark };
   scene.add(g);
   return g;
 }
@@ -2565,6 +2571,29 @@ function makeFigure(lady) {
   }
 }
 
+// Across several blocks a pedestrian is only a few pixels wide. Match
+// the hat, coat and gait with a light silhouette at that distance.
+function pedestrianLOD(figure) {
+  const { lady, coat, skin, dark } = figure.userData.wardrobe;
+  const far = new THREE.Group();
+  for (const side of [-1, 1]) box(.25, 1.25, .32, dark, side * .18, .625, side * .14, far);
+  const hem = lady ? .22 : 1.06, shoulder = lady ? 2.23 : 2.45;
+  const cloth = new THREE.Mesh(new THREE.CylinderGeometry(.43, lady ? .7 : .52, shoulder - hem, 7), lambert(coat));
+  cloth.position.y = (hem + shoulder) / 2;
+  cloth.castShadow = true;
+  far.add(cloth);
+  box(.54, .63, .52, skin, 0, shoulder + .39, 0, far);
+  box(.9, .14, .9, dark, 0, shoulder + .68, 0, far);
+  box(.65, .34, .66, dark, 0, shoulder + .89, 0, far);
+  far.scale.copy(figure.scale);
+  bake(far);
+  const lod = new THREE.LOD();
+  lod.addLevel(figure, 0);
+  lod.addLevel(far, 46, 0.1);
+  scene.add(lod);
+  return lod;
+}
+
 // Parked delivery wagons, horses dozing in their traces.
 function wagon(x, z) {
   const g = new THREE.Group();
@@ -2573,35 +2602,23 @@ function wagon(x, z) {
   box(1.5, 0.55, 0.16, 0x5d4429, 0, 1.55, 1.45, g);  // seat back
   box(1.4, 0.12, 0.6, 0x5d4429, 0, 1.4, 1.1, g);     // bench
   for (const [wx, wz, r] of [[-0.84, -1.0, 0.58], [0.84, -1.0, 0.58], [-0.84, 1.15, 0.45], [0.84, 1.15, 0.45]]) {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.09, 12).rotateZ(Math.PI / 2), lambert(0x4a3a28));
-    wheel.position.set(wx, r, wz);
-    wheel.castShadow = true;
-    g.add(wheel);
+    g.add(wagonWheel(wx, wz, r, box));
   }
-  for (const sx of [-0.5, 0.5]) box(0.09, 0.09, 2.2, 0x5d4429, sx, 0.95, 2.7, g); // shafts
-  // a blocky, patient horse
-  const horse = new THREE.Group();
-  const hide = lambert(0x4a3526);
-  const hb = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.68, 1.55), hide);
-  hb.position.y = 1.3;
-  hb.castShadow = true;
-  const neck = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.75, 0.42), hide);
-  neck.position.set(0, 1.78, 0.78);
-  neck.rotation.x = 0.5;
-  const headH = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.62, 0.3), hide);
-  headH.position.set(0, 1.95, 1.12);
-  headH.rotation.x = 0.25;
-  horse.add(hb, neck, headH);
-  for (const [lx, lz] of [[-0.2, -0.55], [0.2, -0.55], [-0.2, 0.55], [0.2, 0.55]]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.13, 1, 0.13), hide);
-    leg.position.set(lx, 0.5, lz);
-    horse.add(leg);
+  for (const sx of [-.5, .5]) {
+    box(.085, .085, 2.43, 0x5d4429, sx, 1.04, 2.72, g); // shafts
+    box(.09, .34, 2.95, 0x89613b, sx * 1.43, 1.36, 0, g);
   }
+  for (const wz of [-1, 1.15]) box(1.7, .095, .11, 0x484239, 0, wz < 0 ? .58 : .45, wz, g);
+  box(.64, .59, .82, 0xaa845b, -.27, 1.53, -.71, g);
+  box(.55, .47, .72, 0x947047, .33, 1.48, -.51, g);
+  const horse = draftHorse();
   horse.position.z = 3.6;
   g.add(horse);
-  g.position.set(x, 0, z);
+  g.position.set(x, 0.055, z);
   scene.add(g);
-  addCollider(x, z + 1, 2, 7.5, 0.4);
+  addCollider(x, z, 1.94, 3.12, 0.4);
+  addCollider(x, z + 3.32, 1.12, 3.58, 0.4);
+  buildingCameraBoxes.push(new THREE.Box3().setFromObject(g).expandByScalar(0.12));
   return g;
 }
 for (const [wx, wz] of [[-13, -44], [13, -20], [-1, -64]]) {
@@ -2613,6 +2630,8 @@ for (const [wx, wz] of [[-13, -44], [13, -20], [-1, -64]]) {
 // a lawn: any flat geometry laid down in park green
 function parkGreen(geo, x, z) {
   geo.rotateX(-Math.PI / 2);
+  const { position, uv } = geo.attributes;
+  for (let i = 0; i < position.count; i++) uv.setXY(i, position.getX(i) / 6, position.getZ(i) / 6);
   const m = new THREE.Mesh(geo, grassMat);
   m.receiveShadow = true;
   m.position.set(x, 0.1, z);
@@ -2666,8 +2685,6 @@ function parkBench(x, z, angle) {
   function batteryLawn(outline) {
     const shape = new THREE.Shape(outline.map(([x, z]) => new THREE.Vector2(x, -z)));
     const geo = new THREE.ShapeGeometry(shape);
-    const uv = geo.getAttribute('uv');
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) + 14) / 22, (-uv.getY(i) - 77) / 18);
     parkGreen(geo, 0, 0);
   }
   batteryLawn([[-13.5,86], [-8,82], [-2,81], [0.6,83], [-0.6,85], [-2.1,87.5],
@@ -2685,7 +2702,7 @@ parkBench(-8.1, -70.1, 0);
 parkBench(6.8, -70.1, 0);
 parkBench(-8.6, -38.2, 0);
 for (const [x, z] of [[-3.8, 86.8], [-6.8, -69.7], [5.5, -69.7]]) {
-  scene.add(promenadeLamp(x, z));
+  lamps.push([x, z]);
   addCollider(x, z, 0.28, 0.28, 0.14);
 }
 // Castle Garden's sandstone walls carried a broad, low roof while it
@@ -2721,9 +2738,8 @@ for (const [x, z] of [[-3.8, 86.8], [-6.8, -69.7], [5.5, -69.7]]) {
   landmarkBox(4.4, 3, 5, 1, hx, hz, { ground: 'row' }); // three storeys of red brick
   addCollider(hx, hz, 4.4, 5);
   box(4.9, 0.6, 5.5, 0x6e4a3a, hx, 9.25, hz); // cornice
-  box(1.2, 2.6, 0.3, 0x274029, hx - 1.1, 1.5, hz + 2.55); // green door
-  box(2.4, 0.6, 0.7, 0xb5a98c, hx - 1.1, 0.3, hz + 3.05); // high stoop
-  addCollider(hx - 1.1, hz + 3.05, 2.4, 0.7, 0.05);
+  scene.add(houseEntrance(hx - 1.1, hz + 2.5, box, canvas2d));
+  addCollider(hx - 1.1, hz + 3.1, 1.98, 1.2, 0.25);
 }
 
 // Madison Square Garden (1890) with its tower and the gilded Diana.
@@ -3118,20 +3134,38 @@ let bridgeCameraMesh;
 
 }
 
+// Triangulated land already has planar coordinates on top. Map the vertical
+// quay faces by distance along the wall so even a diagonal seawall has courses.
+{
+  const [path, wall] = manhattan.material;
+  path.map = surfaceTile('gravel_ground_01', '#e2dabe');
+  path.color.set(0xfff7e8);
+  wall.map = surfaceTile('large_sandstone_blocks', '#9c9078');
+  wall.color.set(0xffffff);
+  const { position, normal, uv } = manhattan.geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), z = position.getZ(i);
+    if (Math.abs(normal.getY(i)) > 0.5) uv.setXY(i, x / 5, z / 5);
+    else uv.setXY(i, (x * normal.getZ(i) - z * normal.getX(i)) / 5, position.getY(i) / 4);
+  }
+}
+
 /* ---------------- piers & ships ---------------- */
 
-function pier(cx, cz, alongX = true, len = 18, wide = 6) {
-  // Lay weathered boards across the stringers. Each board has its own
-  // band of end grain and all four landings bake into the city's meshes.
-  box(alongX ? len : wide, 0.24, alongX ? wide : len, COLORS.woodDark, cx, -0.12, cz);
-  const plankColors = [0x9b7f5b, 0xb09870, 0xa68b65, 0x9e8565, 0xac9472];
-  const boards = Math.ceil(len / 0.46), pitch = len / boards;
-  for (let i = 0; i < boards; i++) {
-    const offset = (i + 0.5) * pitch - len / 2;
-    box(alongX ? pitch - 0.026 : wide, 0.11, alongX ? wide : pitch - 0.026,
-      plankColors[(i * 3 + Math.floor(i / 5)) % plankColors.length],
-      cx + (alongX ? offset : 0), 0.056, cz + (alongX ? 0 : offset));
-  }
+const timber = surfaceTile('old_planks_02', '#947558');
+const decking = new THREE.MeshStandardMaterial({
+  map: timber, bumpMap: timber, bumpScale: 0.045, roughness: 0.88, envMapIntensity: 0.18,
+});
+
+function pier({ x: cx, z: cz, alongX, len, wide }) {
+  // Boards run across each deck. The texture includes joints and nail heads.
+  const geo = new THREE.BoxGeometry(len, 0.35, wide);
+  scaleUV(geo, len / 3.3, wide / 4);
+  const boards = new THREE.Mesh(geo, decking);
+  boards.position.set(cx, -0.065, cz);
+  if (!alongX) boards.rotation.y = Math.PI / 2;
+  boards.castShadow = boards.receiveShadow = true;
+  scene.add(boards);
   const n = Math.max(2, Math.round(len / 4.5) + 1);
   const along = len / 2 - 0.55, across = wide / 2 - 0.25;
   for (let i = 0; i < n; i++) {
@@ -3158,7 +3192,9 @@ function barrels(cx, cz) {
       hoop.position.y = y;
       cask.add(hoop);
     }
-    cask.position.set(cx + Math.random() * 1.6 - 0.8, 0.12, cz + Math.random() * 1.6 - 0.8);
+    // Two abreast and one behind. Leave the centre of the deck clear.
+    cask.position.set(cx + (i - 1) * 0.57, 0.12, cz + (i === 1 ? -0.65 : 0.34));
+    cask.rotation.y = i * 0.8;
     scene.add(cask);
     addCollider(cask.position.x, cask.position.z, 1, 1, 0.15);
   }
@@ -3166,7 +3202,7 @@ function barrels(cx, cz) {
 
 // The narrow inspector's office has a paneled door facing back to the
 // avenue. Trim, sashes and clapboards sit inside the old pier clearance.
-pier(-49, -12);
+pier(GANSEVOORT);
 {
   const office = new THREE.Group();
   office.position.set(-53.5, 0.12, -12);
@@ -3226,16 +3262,17 @@ pier(-49, -12);
   sign.position.set(1.84, 2.41, 0); sign.rotation.y = Math.PI / 2;
   office.add(sign);
   scene.add(office);
-  addCollider(-53.5, -12, 3.6, 3, 0.3);
+  addCollider(-53.5, -12, 3.6, 3, 0.55);
+  buildingCameraBoxes.push(new THREE.Box3().setFromObject(office).expandByScalar(0.12));
   barrels(-45, -10.5);
 }
 // East River pier
-pier(49, -95);
+pier(EAST_PIER);
 barrels(45, -93.5);
 // The landing stages of the boat to the statue: one running out from the
 // tip of the Battery, one on the near side of Bedloe's Island.
-pier(-1, 98.5, false, 10, 4);
-pier(-32.4, 104, true, 4.7, 4);
+pier(LANDINGS.battery.pier);
+pier(LANDINGS.bedloes.pier);
 
 const bobbers = []; // things that ride the water
 
@@ -3973,9 +4010,6 @@ const gulls = [];
 
 // The pale veiled sun of an albumen print — a world-space billboard that
 // keeps its bearing as the walker moves and sinks toward the harbor at dusk.
-const SUN_DIR_DAY = new THREE.Vector3(-28, 57, 88).normalize();
-const SUN_DIR_DUSK = new THREE.Vector3(-28, 24, 88).normalize();
-const sunDirCur = SUN_DIR_DAY.clone();
 const sunSprite = (() => {
   const [cv, c] = canvas2d(256, 256);
   const g = c.createRadialGradient(128, 128, 0, 128, 128, 128);
@@ -4181,7 +4215,7 @@ const waterlines = (() => {
 // into a permanent golden hour. warmth runs 0 (day) to 1 (dusk).
 let duskW = 0;
 let lastSkyW = 0;
-const FOG_DAY = new THREE.Color(0xe2d4b7), FOG_DUSK = new THREE.Color(0xdcb27e);
+const FOG_DAY = new THREE.Color(0xe1ddd1), FOG_DUSK = new THREE.Color(0xdcb27e);
 const SUNLIGHT_DAY = new THREE.Color(0xffe0ac), SUNLIGHT_DUSK = new THREE.Color(0xffb070);
 const SUNDISC_DAY = new THREE.Color(0xffffff), SUNDISC_DUSK = new THREE.Color(0xffc890);
 function applyDusk(w) {
@@ -4196,7 +4230,9 @@ function applyDusk(w) {
   sun.intensity = 2.6 - 0.5 * w;
   hemi.intensity = 1.32 - 0.24 * w;
   renderer.toneMappingExposure = 1.08 + 0.06 * w;
-  sunDirCur.lerpVectors(SUN_DIR_DAY, SUN_DIR_DUSK, w).normalize();
+  SUN_OFFSET.lerpVectors(SUN_DIR_DAY, SUN_DIR_DUSK, w).setLength(SUN_DISTANCE);
+  SHADOW_UP.crossVectors(SUN_OFFSET, SHADOW_RIGHT).normalize();
+  if (state.view === 'chart') applyShadowFrustum('chart');
   sunSprite.material.color.lerpColors(SUNDISC_DAY, SUNDISC_DUSK, w);
   sunSprite.scale.setScalar(110 * (1 + 0.45 * w));
   waterUniforms.uSkyTint.value.lerpColors(WATER_SKY_DAY, WATER_SKY_DUSK, w);
@@ -4433,7 +4469,6 @@ window.addEventListener('pointerdown', (e) => {
   try { e.target.setPointerCapture(e.pointerId); } catch { /* not a capturable target */ }
   const wantsJoy = e.pointerType === 'touch' && e.clientX < window.innerWidth * 0.45;
   if (wantsJoy && joy.id === null) {
-    if (touchHintHide) touchHintHide();
     joy.id = e.pointerId;
     joy.ox = e.clientX;
     joy.oy = e.clientY;
@@ -4527,6 +4562,7 @@ const cardDates = document.getElementById('card-dates');
 const cardMedia = document.getElementById('card-media');
 const cardBody = document.getElementById('card-body');
 const cardArtifact = document.getElementById('card-artifact');
+const cardCompass = document.getElementById('card-compass');
 const epilogueEl = document.getElementById('epilogue');
 const progressEl = document.getElementById('progress');
 const compassEl = document.getElementById('compass');
@@ -4565,6 +4601,13 @@ function updateKeyRow(marker) {
   button.parentElement.classList.toggle('selected', selected);
 }
 
+function toggleDestination(marker) {
+  const previous = destination;
+  destination = marker === previous ? null : marker;
+  if (previous) updateKeyRow(previous);
+  if (destination) updateKeyRow(destination);
+}
+
 for (const m of [...markers].sort((a, b) => a.site.num - b.site.num)) {
   const li = document.createElement('li');
   li.id = `key-${m.site.id}`;
@@ -4573,10 +4616,7 @@ for (const m of [...markers].sort((a, b) => a.site.num - b.site.num)) {
   const [name, address] = m.site.title.split(' — ');
   button.innerHTML = `<span class="knum">${m.site.num}</span><span class="key-place">${name}${address ? `<small>${address}</small>` : ''}</span><span class="key-state" aria-hidden="true"></span>`;
   button.addEventListener('click', (e) => {
-    const previous = destination;
-    destination = m === previous ? null : m;
-    if (previous) updateKeyRow(previous);
-    updateKeyRow(m);
+    toggleDestination(m);
     if (e.detail > 0 && (window.innerWidth <= 700 || window.innerHeight < 500)) chartKey.open = false;
   });
   releasePointerFocus(button);
@@ -4642,12 +4682,25 @@ document.getElementById('start-btn').addEventListener('click', () => {
   audio.init(); // the user gesture browsers require before sound
   audio.setMuted(save.muted);
   // phones, upright or sideways, start with the key folded so it doesn't cover the street
-  if (window.innerWidth < 700 || window.innerHeight < 500) document.getElementById('chart-key').removeAttribute('open');
+  const compact = window.innerWidth <= 700 || window.innerHeight <= 500;
+  if (compact) chartKey.open = false;
   toast(save.charted.length > 0
     ? 'Back ashore. The chart remembers what you have already found.'
-    : 'You step ashore at the Battery. Six red markers wait on the island — the compass points to the nearest. The boat at the landing crosses to the Statue of Liberty.',
+    : compact ? 'Follow the compass to the six red markers.'
+      : 'You step ashore at the Battery. Six red markers wait on the island — the compass points to the nearest. The boat at the landing crosses to the Statue of Liberty.',
     save.charted.length > 0 ? 4200 : 7500);
   showTouchHint();
+  // Clear the welcome on the first input, before a visit prompt or the
+  // chart needs that space. Keep later landing and epilogue messages.
+  function dismissWelcome() {
+    window.removeEventListener('pointerdown', dismissWelcome);
+    window.removeEventListener('keydown', dismissWelcome);
+    if (touchHintHide) touchHintHide();
+    clearTimeout(toastTimer);
+    toastEl.classList.add('hidden');
+  }
+  window.addEventListener('pointerdown', dismissWelcome);
+  window.addEventListener('keydown', dismissWelcome);
 });
 
 const muteBtn = document.getElementById('mute-btn');
@@ -4683,12 +4736,12 @@ function handleTap(cx, cy) {
     new THREE.Vector2((cx / window.innerWidth) * 2 - 1, -(cy / window.innerHeight) * 2 + 1),
     camera
   );
+  let closest = Infinity, marker = null;
   for (const m of markers) {
-    if (tapRay.intersectObject(m.g, true).length) {
-      openCard(m);
-      return;
-    }
+    const hit = tapRay.intersectObject(m.g, true)[0];
+    if (hit && hit.distance < closest) { closest = hit.distance; marker = m; }
   }
+  if (marker) { openCard(marker); return; }
   // a label faded out on foot (or set aside for the chart's type) is not
   // there to be tapped; the hidden volumes around the landmarks always are
   const hits = tapRay.intersectObjects(tapTargets, false).filter((h) => !h.object.isSprite || h.object.visible);
@@ -4714,6 +4767,8 @@ function beginCard(num, title, dates) {
   cardTitle.textContent = title;
   cardDates.textContent = dates;
   cardMedia.innerHTML = '';
+  cardCompass.hidden = true;
+  cardCompass.onclick = null;
 }
 
 function showReadingDialog(dialog) {
@@ -4820,6 +4875,16 @@ function openCard(marker) {
       ? `<b>Artifact found:</b> ${s.artifact}`
       : `<b>Uncharted</b> — walk to this marker to collect its artifact.`;
   cardArtifact.classList.toggle('stamped', charting);
+  if (state.nearSite !== marker) {
+    cardCompass.hidden = false;
+    cardCompass.textContent = destination === marker ? 'Clear destination' : 'Set as destination';
+    cardCompass.onclick = (event) => {
+      if (event.detail > 0 && ghostClick()) return;
+      toggleDestination(marker);
+      if (window.innerWidth <= 700 || window.innerHeight < 500) chartKey.open = false;
+      closeCard();
+    };
+  }
   showReadingDialog(cardEl);
   if (charting) chartSite(marker);
 }
@@ -5087,10 +5152,22 @@ const _lv = new THREE.Vector3();
 
 // Lay the names over the printed chart, leaving each numbered pin tappable.
 // When two names overlap, try nearby lines above and below the landmark.
+// A visit prompt can otherwise cover the island names at the foot of
+// the chart. Read the fixed controls only when their layout changes.
+const controls = [visitBtn, viewBtn, muteBtn, chartKey, compassEl,
+  document.getElementById('hud-guide'), document.getElementById('hud-top')];
+let controlBounds = [];
+if (window.ResizeObserver) {
+  const layout = new ResizeObserver(() => {
+    controlBounds = controls.map(el => el.getBoundingClientRect()).filter(r => r.width && r.height);
+  });
+  for (const element of [hudEl, ...controls]) layout.observe(element);
+}
 const labelBounds = [];
 const pinBounds = markers.map(() => ({}));
 function reserveChartPins() {
   labelBounds.length = 0;
+  labelBounds.push(...controlBounds);
   const focalLength = window.innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
   markers.forEach((marker, i) => {
     const p = marker.site.pos;
@@ -5134,7 +5211,8 @@ function placeChartLabel(L) {
   L.left = x - half; L.right = x + half;
   L.top = y - halfH; L.bottom = y + halfH;
   labelBounds.push(L);
-  L.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
+  const transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
+  if (L.transform !== transform) L.el.style.transform = L.transform = transform;
 }
 
 // The title card is opaque, so nothing behind it needs drawing: a few
@@ -5142,6 +5220,10 @@ function placeChartLabel(L) {
 // stepping ashore does not stutter), and then the loop idles until the
 // walk begins.
 let warmupFrames = 4;
+let lastRender = -Infinity;
+let lastShadow = -Infinity;
+sun.shadow.autoUpdate = false;
+let reflectHarbor;
 
 // Resolution follows the machine. If the frame rate stays poor the canvas
 // is drawn at a lower pixel ratio, a step at a time, and as a last resort
@@ -5167,11 +5249,11 @@ function watchFrameRate(rawDt) {
     sun.shadow.mapSize.set(1024, 1024);
     if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } // rebuilt at the new size
     applyShadowFrustum(state.view);
-  } else if (water.geometry.parameters.widthSegments === 128) {
+  } else if (water.geometry.parameters.widthSegments === 104) {
     // Leave the near-shore swell animated but spend fewer vertices on it.
     // The fine wind ripples are shaded per pixel at either mesh density.
     const detailed = water.geometry;
-    water.geometry = makeWaterGrid(80, 100);
+    water.geometry = makeWaterGrid(64, 84);
     detailed.dispose();
   } else if (perf.ratio > 0.75) {
     // Also help devices that started at one physical pixel per CSS pixel.
@@ -5184,13 +5266,14 @@ function watchFrameRate(rawDt) {
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
+  if (document.hidden) return;
   if (!state.started) {
     if (warmupFrames <= 0) return;
     warmupFrames--;
-  } else if (!finale) {
+  } else if (!finale && !state.modal && !fieldGuide.open) {
     watchFrameRate(rawDt);
   }
-  const dt = Math.min(rawDt, 0.05);
+  const dt = Math.min(rawDt, 0.1);
   const t = clock.elapsedTime;
   const canExplore = state.started && !state.modal && !fieldGuide?.open;
   if (canExplore && state.view === 'street') {
@@ -5220,12 +5303,23 @@ function animate() {
   const ease = 1 - Math.pow(wantsToMove ? 0.0001 : 0.000001, dt);
   vel.x += (goalX - vel.x) * ease;
   vel.z += (goalZ - vel.z) * ease;
-  let moving = Math.hypot(vel.x, vel.z);
-  if (moving < 0.01) { vel.x = vel.z = 0; moving = 0; }
-  if (moving > 0) {
-    let [nx, nz] = shoreStep(player.position.x, player.position.z, vel.x * SPEED * dt, vel.z * SPEED * dt);
-    [nx, nz] = collide(nx, nz);
-    if (isWalkable(nx, nz)) player.position.set(nx, 0, nz);
+  const speed = Math.hypot(vel.x, vel.z);
+  let moving = 0;
+  if (speed < 0.01) vel.x = vel.z = 0;
+  else if (dt > 0) {
+    // Keep collision steps small at low frame rates, even when the
+    // renderer needs more than 50 ms to finish the previous frame.
+    const steps = Math.ceil(dt / 0.05);
+    const stride = SPEED * dt / steps;
+    const { x, z } = player.position;
+    for (let i = 0; i < steps; i++) {
+      const next = shoreStep(player.position.x, player.position.z, vel.x * stride, vel.z * stride);
+      const [nx, nz] = collide(...next);
+      if (isWalkable(nx, nz)) player.position.set(nx, 0, nz);
+    }
+    // Animate and sound actual travel, including sliding along a wall.
+    const travel = Math.hypot(player.position.x - x, player.position.z - z);
+    moving = Math.min(speed, travel / (SPEED * dt));
     player.rotation.y = angleLerp(player.rotation.y, Math.atan2(vel.x, vel.z), 1 - Math.pow(0.00001, dt));
   }
   walkPhase += dt * (4 + moving * 7);
@@ -5234,12 +5328,21 @@ function animate() {
   legR.rotation.x = -Math.sin(walkPhase) * swing;
   armL.rotation.x = -Math.sin(walkPhase) * swing * 0.7; // arms swing against the legs
   armR.rotation.x = Math.sin(walkPhase) * swing * 0.7;
+  legL.position.y = 0.95 + Math.max(0, -Math.cos(walkPhase)) * swing * 0.23;
+  legR.position.y = 0.95 + Math.max(0, Math.cos(walkPhase)) * swing * 0.23;
   player.rotation.x = moving * 0.07; // a slight lean into the walk
-  player.position.y = moving > 0.01 ? Math.abs(Math.sin(walkPhase)) * 0.1 * Math.min(1, moving * 1.5) : 0;
+  const onDeck = onPlanks(player.position.x, player.position.z);
+  if (!state.riding) {
+    const pavement = onDeck ? 0.11 : groundHeight(player.position.x, player.position.z);
+    // Lower the hips as the legs spread. Raising them at full stride lifts
+    // both boots clear of the street at the same time.
+    const drop = 0.83 * player.scale.y * (1 - Math.cos(legL.rotation.x));
+    player.position.y = pavement - drop;
+  }
   // each leg-swing crossing is a footfall — planks on the piers, stone ashore
   const stepSign = Math.sin(walkPhase) >= 0;
   if (moving > 0.01 && stepSign !== lastStepSign) {
-    audio.play(onPlanks(player.position.x, player.position.z) ? 'stepWood' : 'step');
+    audio.play(onDeck ? 'stepWood' : 'step');
   }
   lastStepSign = stepSign;
 
@@ -5290,7 +5393,7 @@ function animate() {
       // walking away from it or across its view. His heading is steered
       // relative to the camera, so swinging behind a man who is walking
       // toward the lens turns him as it turns, and he circles for ever.
-      const away = (vel.x * fwdX + vel.z * fwdZ) / moving; // 1 walking away, -1 straight at the camera
+      const away = (vel.x * fwdX + vel.z * fwdZ) / speed; // 1 walking away, -1 straight at the camera
       const follow = smoothstep01(Math.max(0, Math.min(1, (away + 0.85) / 0.85)));
       cam.yaw = angleLerp(cam.yaw, Math.atan2(vel.x, vel.z) + Math.PI, (1 - Math.pow(0.55, dt)) * follow);
     }
@@ -5369,7 +5472,7 @@ function animate() {
 
   sky.position.copy(camera.position);
   skyUniforms.drift.value = (t * 0.00016) % 1;
-  sunSprite.position.copy(player.position).addScaledVector(sunDirCur, 850);
+  sunSprite.position.copy(camera.position).addScaledVector(SUN_OFFSET, 850 / SUN_DISTANCE);
   sunSprite.material.opacity += ((chartView ? 0 : 0.95) - sunSprite.material.opacity) * Math.min(1, dt * 3);
 
   // --- proximity: one pass finds the nearest site (visit prompt) and the
@@ -5377,6 +5480,7 @@ function animate() {
   let near = null, nearD = 8, target = null, targetD = Infinity;
   for (const m of markers) {
     const d = Math.hypot(player.position.x - m.site.pos.x, player.position.z - m.site.pos.z);
+    m.distance = d;
     if (d < nearD) { near = m; nearD = d; }
     if (!m.visited && d < targetD) { target = m; targetD = d; }
   }
@@ -5451,19 +5555,17 @@ function animate() {
   }
 
   // --- markers bob (and swell so they read from the chart view) ---
-  const spriteScale = chartView ? 12 : 2.25;
-  const spriteY = chartView ? 16 : 3.15;
   for (const m of markers) {
-    m.sprite.scale.set(spriteScale, spriteScale, 1);
-    m.pin.scale.setScalar((chartView ? 2.8 : 1) * (m.fxScale || 1));
-    if (!m.visited) {
-      const bob = Math.sin(t * 2 + m.phase) * 0.16;
-      m.pin.position.y = bob + 0.2;
-      m.sprite.position.y = spriteY + bob;
-    } else {
-      m.pin.position.y = 0;
-      m.sprite.position.y = spriteY;
-    }
+    // Lift the whole pin clear of Melville's hat as he steps into the
+    // circle. Keep the ring at street level and chart badges full size.
+    const close = chartView ? 0 : 1 - THREE.MathUtils.smoothstep(m.distance, 1.4, 5);
+    const size = chartView ? 12 : 2.25 - close * 1.12;
+    const rise = close * (camera.aspect < 1 ? 0.15 : 0.42);
+    const bob = m.visited || reducedMotion.matches ? 0 : Math.sin(t * 2 + m.phase) * 0.16;
+    m.sprite.scale.set(size, size, 1);
+    m.sprite.position.y = chartView ? 16 + bob : 3.15 + rise + bob;
+    m.pin.scale.setScalar((chartView ? 2.8 : 1 - close * 0.67) * (m.fxScale || 1));
+    m.pin.position.y = bob + (m.visited ? 0 : 0.2) + close * 1.93 + rise;
   }
 
   // --- "you are here" beacon, only meaningful from altitude ---
@@ -5500,8 +5602,15 @@ function animate() {
     const d = Math.hypot(player.position.x - L.x, player.position.z - L.z);
     const fadeIn = L.range - 16;
     const o = d < fadeIn ? 1 : d > L.range ? 0 : 1 - (d - fadeIn) / 16;
-    L.sprite.material.opacity = o;
-    L.sprite.visible = o > 0.02;
+    // On portrait phones the title and compass occupy the upper strip.
+    // Fade the whole name at that edge instead of showing half a word.
+    let opacity = o;
+    if (o > 0 && window.innerWidth <= 700) {
+      const top = (1 - _lv.copy(L.sprite.position).project(camera).y) * window.innerHeight / 2;
+      opacity *= THREE.MathUtils.smoothstep(top, 108, 126);
+    }
+    L.sprite.material.opacity = opacity;
+    L.sprite.visible = opacity > 0.02;
   }
 
   // --- street life (pedestrians respect walls like everyone else) ---
@@ -5523,8 +5632,6 @@ function animate() {
 
   // --- water: the swell runs on the GPU; the surf breathes with it ---
   waterUniforms.uTime.value = t;
-  foam.tex.offset.y = (t * 0.22) % 1;
-  foam.mat.opacity = 0.62 + 0.18 * Math.sin(t * 1.1);
 
   // --- moving props: every hull rides the swell, pitching over the crests
   // fore-and-aft and rolling with the chop across the beam ---
@@ -5628,11 +5735,25 @@ function animate() {
     ducked: (state.modal || fieldGuide.open) && !finale,
   });
 
+  // Keep the harbor, launch and audio running while reading, but draw
+  // the obscured scene only ten times a second. Closing draws immediately.
+  if ((state.modal || fieldGuide.open) && !finale && t - lastRender < 0.1) return;
+  lastRender = t;
+  updateLamps(camera.position, lookTarget, chartView);
+  // On foot keep the map locked to every stride. While standing still,
+  // only distant street traffic, sails and birds move in the shadow pass.
+  if (moving || state.riding || finale || t - lastShadow > 1 / 18) {
+    sun.shadow.needsUpdate = true;
+    lastShadow = t;
+  }
+  const strength = chartView || sun.shadow.mapSize.x < 2048 ? 0 :
+    (1 - THREE.MathUtils.smoothstep(shoreCached, 9, 16)) * (1 - THREE.MathUtils.smoothstep(camera.position.y, 8, 18));
+  waterUniforms.uReflectionStrength.value = strength;
+  if (strength > 0) waterUniforms.uReflection.value = reflectHarbor(renderer, camera);
   renderer.render(scene, camera);
 }
 
 window.addEventListener('resize', () => {
-  for (const L of landmarkLabels) L.elW = 0;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   for (const label of landmarkLabels) label.elW = 0;
@@ -5732,6 +5853,7 @@ function bake(root, skip = new Set()) {
   }
 }
 {
+  const blocks = buildWharves(scene, banks, box, cylBetween);
   // whatever is animated, or is asked after by name later, is left alone
   const moving = [
     player, beacon, diana, train, whale,
@@ -5740,7 +5862,15 @@ function bake(root, skip = new Set()) {
   ];
   bake(scene, new Set([...moving, ...occluders]));
   for (const group of [train, diana, whale, ...bobbers.map((b) => b.obj), ...wanderers.map((w) => w.g)]) bake(group);
+  for (const w of wanderers) w.g = pedestrianLOD(w.g);
+  blocks.push({ x: LIBERTY.x, z: LIBERTY.z, w: 10, d: 10, h: 10 });
+  for (const lot of streetLots) blocks.push({ ...lot, h: lot.floors * FLOOR_H });
+  reflectHarbor = harborMirror(WATER_Y, blocks, bridgeCameraMesh, bobbers, shipMats);
 }
+
+const updateLamps = streetLighting(scene, lamps);
+const groundHeight = walkingSurface(scene, groundSurfaces);
+shadeGround([...groundSurfaces, manhattan.material[0], decking], colliders, roundColliders, player.position);
 
 // Restore a returning walker's chart before the first frame.
 for (const id of save.charted) {

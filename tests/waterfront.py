@@ -50,6 +50,31 @@ window.inspectWaterfront = () => {
   check(cameraHits(9.5, 0, 12, 4), 'Camera passes through the central pillar of the western tower.');
   check(!cameraHits(9.5, 1.72, 12, 4), 'Camera is blocked by the open Gothic arch.');
 
+  for (const [x, z] of [[-49, -12], [49, -95]]) {
+    for (const side of [-1, 1]) {
+      check(onPlanks(x, z + side * 2.5), 'Lost a walkable edge of the customs pier.');
+      check(!isWalkable(x, z + side * 3.25), 'Walker can stand past the planks over open water.');
+      const [, nz] = shoreStep(x, z + side * 2.75, 0, side * 0.35);
+      check(Math.abs(nz - z) < 3, 'A step went over the edge of a pier.');
+    }
+  }
+  for (const { gangway, ashore } of Object.values(LANDINGS)) {
+    check(onPlanks(...gangway) && onPlanks(...ashore), 'Boat leaves a passenger off the landing.');
+  }
+  const officeRay = new THREE.Ray(new THREE.Vector3(-56.7, 1.9, -12), new THREE.Vector3(1, 0, 0));
+  check(firstBuildingDistance(officeRay, 8) < 1.5, 'Camera passes through the customs office.');
+
+  scene.traverse(mesh => {
+    if (!mesh.isMesh || mesh.material === grassMat || !groundSurfaces.includes(mesh.material)) return;
+    const pos = mesh.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      if (!pointInPoly(pos.getX(i), pos.getZ(i))) {
+        failures.push('Paving extends past the seawall at ' + pos.getX(i) + ', ' + pos.getZ(i));
+        break;
+      }
+    }
+  });
+
   function bounds(geo) {
     geo.computeBoundingBox();
     return geo.boundingBox;
@@ -155,7 +180,7 @@ def verify(browser, url):
         errors.append("The neighboring storefront obscures the walker at (24.55, 9.92).")
     page.close()
     assert not errors, "\n" + "\n".join(errors)
-    print("Passed bridge masonry, camera clearance, lot proportions and shopfront placement.")
+    print("Passed bridge, pier edges, landings, camera clearance, lot proportions and shopfront placement.")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ customs inspector himself. Find the six red markers — the true places of
 Melville's island — read their stories, collect their artifacts, and chart
 them all to unlock the epilogue.
 
+[Compare the Battery, the Hudson River and Melville’s house before and after the waterfront update](docs/harbor-comparison.webp)
+
 **The six sites** (after the chart in *"Plaque Honors Melville, New York's
 Own,"* The New York Times, January 19, 1982):
 
@@ -31,7 +33,7 @@ Open the Field guide from the cover or the book button while exploring to review
 - **Tap** any pin or landmark, on the streets or from the chart, to read its story; a site is charted only on foot, standing at its marker
 - A **boat** lies at the landing on the tip of the Battery, where the walk begins: board it from the end of the stage (**E**, or the on-screen button) to cross to the Statue of Liberty, walk round her ramparts, and ride back
 - **Escape** closes an open card
-- The compass names the nearest uncharted site and gives its distance in paces. Select a site in the Chart Key to follow its bearing on foot or see it traced on the chart. Select it again to return to the nearest uncharted site.
+- The compass names the nearest uncharted site and gives its distance in paces. Pick a site in the Chart Key or choose **Set as destination** on a distant site’s card. The needle points toward it on foot, and a line shows the bearing on the chart. Select it again to return to the nearest uncharted site.
 - Charted sites are remembered between visits ("begin a new chart" on the
   title screen starts over); the ♪ button mutes the sound
 - Chart all six and the tide turns — watch for it, or skip with any key
@@ -54,8 +56,10 @@ you approach on foot, and all are labeled in the chart view.
 
 - [Three.js](https://threejs.org/) r160 and its BufferGeometryUtils and RoomEnvironment add-ons are bundled in `vendor/three/` under the MIT license. EB Garamond and IM Fell English SC are served from `assets/fonts/` with their SIL Open Font Licenses. All game resources load from the static host.
 - Vanilla JS/HTML/CSS — **no build step, no dependencies to install**
-- Period storefronts share a texture atlas. Signs, stocked windows, masonry,
-  paving and sailcloth are drawn to canvas textures at load time.
+- Period storefronts share a texture atlas. The game draws signs, stocked
+  windows, masonry and sailcloth on canvas. Photographic tiles cover the cobbles,
+  gravel, grass, quay walls and decking. Ground shadows and walking heights
+  come from the generated buildings and paving.
 - The soundscape is procedural too: wind, harbor surf, the bell buoy, gulls,
   footsteps, the El's whistle, and the ships' horns are all synthesized with
   the Web Audio API. The bell buoy follows your camera in stereo as you turn.
@@ -64,13 +68,17 @@ you approach on foot, and all are labeled in the chart view.
 - The harbor's swell runs in the water's vertex shader, and the same wave is
   evaluated in JS so every hull rides it. The shader also pales the shallows
   along each shore (from a small baked distance-to-land texture), flecks the
-  tallest crests, and lets each facet mirror the sky at glancing angles
+  tallest crests, and reflects the sky. Close to shore, a small additional
+  render captures silhouettes of ships, the bridge and waterfront for the
+  moving reflections. It switches off on the chart and at lower shadow detail.
 - Fixed scenery is batched by material and district so distant street detail
   can leave the camera's view in groups. Animated vessels and the train retain
-  their own material batches.
+  their own material batches. Lamps share instanced geometry. Distant lamps
+  and pedestrians use simpler models.
 - After a brief shader warm-up, rendering idles on the cover. During sustained
   low frame rates, the renderer can reduce pixel density, shadow detail and
-  water mesh density.
+  water mesh density. The scenery behind an open reading dialog updates at
+  most ten times a second while the simulation and sound continue.
 - Progress is saved to `localStorage`, so the chart survives a reload
 
 ## Run locally
@@ -84,6 +92,24 @@ python3 -m http.server 8000
 ```
 
 Then open http://localhost:8000.
+
+### Browser checks
+
+With the server running, use Python and Playwright in a separate terminal.
+Set `CHROMIUM_PATH` to an existing Chromium executable to skip the browser download.
+
+```sh
+python -m pip install playwright
+python -m playwright install chromium
+python tests/chart_walk.py http://localhost:8000
+python tests/waterfront.py http://localhost:8000
+python tests/voyage.py http://localhost:8000
+```
+
+The chart test drives the controls and restores an older save. The waterfront
+test inspects the generated lots, paving, camera and collisions. The voyage
+test advances the game clock through both crossings, visits each marker,
+and checks the ending and reload with both motion preferences.
 
 ## Deploy on Vercel
 
@@ -102,3 +128,12 @@ Vercel will serve `index.html` as a static site.
 - [Moby Dick: Herman Melville's Epic Journey Began on Gansevoort Street — Village Preservation](https://www.villagepreservation.org/2017/11/14/moby-dick-herman-melvilles-epic-journey-began-on-gansevoort-street/)
 - [Herman Melville — Flatiron NoMad history](https://flatironnomad.nyc/history/herman-melville/)
 - [Birthplace of Herman Melville historical marker](https://www.hmdb.org/m.asp?m=127940)
+
+
+## Material credits
+
+The five WebP tiles in `assets/materials/` are resized color maps from
+[Poly Haven](https://polyhaven.com/license), released under CC0.
+
+- Rob Tuytel provided [Cobblestone Floor 05](https://polyhaven.com/a/cobblestone_floor_05), [Gravel Ground 01](https://polyhaven.com/a/gravel_ground_01), [Large Sandstone Blocks](https://polyhaven.com/a/large_sandstone_blocks) and [Old Planks 02](https://polyhaven.com/a/old_planks_02).
+- Charlotte Baglioni provided [Grass Ground](https://polyhaven.com/a/grass_ground).

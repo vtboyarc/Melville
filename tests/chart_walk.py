@@ -66,7 +66,18 @@ def verify_chart(browser, url):
     expect(page.locator("#card-title")).to_contain_text("Birthplace")
     expect(page.locator("#card-artifact")).to_contain_text("Uncharted")
     expect(entries).to_have_count(1)
-    page.keyboard.press("Escape")
+    # Reading can change the bearing, but cannot collect an artifact remotely.
+    compass = page.locator("#card-compass")
+    expect(compass).to_have_text("Clear destination")
+    compass.press("Enter")
+    expect(target).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#chart-bearing")).to_be_hidden()
+    page.mouse.click(x, y)
+    expect(compass).to_have_text("Set as destination")
+    compass.press("Enter")
+    expect(target).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#chart-bearing")).to_be_visible()
+    expect(entries).to_have_count(1)
 
     # Chart controls point north. Walk from the Battery until Pearl Street is in reach.
     page.keyboard.down("ArrowUp")
@@ -78,6 +89,7 @@ def verify_chart(browser, url):
     page.keyboard.press("m")
     page.keyboard.press("e")
     expect(page.locator("#card-title")).to_contain_text("Birthplace")
+    expect(compass).to_be_hidden()
     expect(entries).to_have_count(2)
     expect(page.locator("#artifact-count")).to_have_text("2 of 6")
     expect(target).to_have_attribute("aria-pressed", "false")

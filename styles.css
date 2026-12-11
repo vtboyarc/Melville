@@ -254,7 +254,9 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
   to { opacity: 1; transform: rotate(-9deg) scale(1); }
 }
 
-#card-close, #epilogue-close { margin-top: 20px; }
+#epilogue-close { margin-top: 20px; }
+.card-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
+.card-actions button { margin: 0; min-height: 44px; padding: 12px 18px; }
 
 .epilogue-inner { max-width: 600px; }
 .epilogue-inner h2 { margin-top: 14px; }
@@ -409,10 +411,12 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
 .dateline { color: var(--ink-soft); letter-spacing: .16em; font-size: 11px; }
 .dateline span { margin: 0 7px; color: var(--red); }
 .intro-text { max-width: 410px; color: var(--ink-soft); font-size: clamp(19px, 1.55vw, 24px); line-height: 1.38; margin: 21px 0 0; }
-.primary, #card-close, #epilogue-close, #visit-btn {
+.primary, #card-compass, #card-close, #epilogue-close, #visit-btn {
   box-shadow: none; border-radius: 2px; background: var(--ink); color: #fffaf0;
   text-transform: none; font: 600 14px/1.2 var(--atlas-sans); letter-spacing: .01em;
 }
+#card-compass { color: var(--ink); background: transparent; border: 1px solid currentColor; }
+#card-compass:hover { color: var(--red); }
 #start-btn { margin: 25px 0 0; min-height: 49px; padding: 12px 20px; }
 #start-btn:not(:disabled)::after { content: '⟶'; display: inline-block; margin-left: 28px; font-size: 22px; font-weight: 400; vertical-align: -1px; line-height: .8; }
 .primary:hover, #card-close:hover, #epilogue-close:hover { background: #2b4852; }
@@ -477,7 +481,7 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
 #mute-btn { left: 128px; font-size: 17px; }
 #mute-btn.muted { opacity: .75; text-decoration: line-through; }
 #hud-guide { left: 176px; }
-#toast { top: auto; bottom: 88px; max-width: min(430px, 87vw); width: max-content; border: 1px solid #a99b79; background: #19303af2; }
+#toast { pointer-events: none; top: auto; bottom: 88px; max-width: min(430px, 87vw); width: max-content; border: 1px solid #a99b79; background: #19303af2; }
 #visit-btn { background: var(--red); min-height: 44px; }
 .card-inner { background: #f7f3e8; border: 1px solid var(--ink); border-top: 4px solid var(--red); box-shadow: 0 16px 75px #122b3555; padding: 30px clamp(20px, 4vw, 42px); }
 .card-inner h2 { font-family: 'EB Garamond', Georgia, serif; font-weight: 500; letter-spacing: -.035em; font-size: clamp(28px, 4vw, 39px); }
@@ -506,7 +510,17 @@ button:disabled:hover, button:disabled:active { transform: none; box-shadow: 0 3
   #mute-btn { left: 12px; bottom: 12px; right: auto; }
   #hud-guide { left: 60px; bottom: 12px; }
   #visit-btn { bottom: 66px; }
-  #toast { bottom: 123px; }
+  #toast { bottom: 66px; padding: 8px 12px; }
+  #visit-btn:not(.hidden) + #toast { bottom: 123px; }
+}
+@media (max-height: 500px) {
+  .hint-half { padding-bottom: 116px; gap: 6px; }
+  .hint-ring { width: 56px; height: 56px; }
+  .hint-swipe { line-height: 56px; }
+  #toast { bottom: 70px; }
+}
+@media (max-width: 700px) and (min-height: 501px) {
+  .hint-half { padding-bottom: max(18vh, 116px); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }

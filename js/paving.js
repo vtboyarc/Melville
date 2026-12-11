@@ -173,7 +173,7 @@ export function shadeGround(materials, rectangles, circles, walker) {
         uniform vec3 walker;
       ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
         vec2 delta = (groundXZ - walker.xz) * vec2(1.55, 1.9);
-        float contact = max(0., 1. - dot(delta, delta));
+        float contact = max(0., 1. - dot(delta, delta)) * (1. - smoothstep(.2, .9, walker.y));
         float light = texture2D(shade, .5 + groundXZ / vec2(128., 256.)).r;
         outgoingLight *= light * (1. - .62 * contact * contact);
         #include <opaque_fragment>`);

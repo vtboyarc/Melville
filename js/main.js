@@ -8,6 +8,7 @@ import { harborMirror } from './reflections.js';
 import { draftHorse, wagonWheel, houseEntrance } from './street-details.js';
 import { graniteSetts, bluestoneFlags, pave, surfaceTile, shadeGround, walkingSurface } from './paving.js';
 import { makeShipMaterials } from './ship-materials.js';
+import { EL_X, EL_RESERVE, buildStation, stationStep, stationHeight, stationCameraFloor, railView } from './el-station.js';
 import { parkTree, streetLighting, lightGasLamps } from './park-details.js';
 
 /* ============================================================
@@ -73,8 +74,6 @@ const WALK_RECTS = [
 const AVENUES = [-36, -24, -12, 0, 12, 24, 36];
 const STREETS = [];
 for (let z = 12; z >= -104; z -= 8) STREETS.push(z);
-
-const EL_X = 30; // Third Avenue El runs along x = 30, z in [-109, 0]
 
 const CLEAR_CIRCLES = SITES.map((s) => ({ x: s.pos.x, z: s.pos.z, r: 6 }));
 CLEAR_CIRCLES.push({ x: 18, z: -88.5, r: 4.5 }); // the house itself
@@ -406,7 +405,7 @@ function inClearZone(x, z) {
   for (const r of CLEAR_RECTS) {
     if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) return true;
   }
-  if (Math.abs(x - EL_X) < 4 && z < 2 && z > -110) return true;
+  if (x > EL_RESERVE.x0 && x < EL_RESERVE.x1 && z > EL_RESERVE.z0 && z < EL_RESERVE.z1) return true;
   return false;
 }
 
@@ -1710,7 +1709,7 @@ const MIN_LOT = 3.1;
 const streetLots = [];
 const reservedLots = [
   ...CLEAR_RECTS,
-  { x0: EL_X - 4, x1: EL_X + 4, z0: -110, z1: 2 },
+  EL_RESERVE,
   { x0: -17.5, x1: -12.5, z0: 34, z1: 45.5 }, // Trinity's nave and steeple
   { x0: 5, x1: 11, z0: 31, z1: 37 }, // Pulitzer's World Building
   { x0: -28, x1: -24, z0: -59, z1: -53 }, // the two parish churches
@@ -2776,6 +2775,11 @@ let diana;
 // The Third Avenue El: pillars, track, a station, and a little steam train.
 // The train shuttles between the two ends of the line: it brakes into each
 // terminus, stands a moment, and pulls out again behind its whistle.
+let platform = null;
+const timber = surfaceTile('old_planks_02', '#947558');
+const supports = new THREE.Group(), columnZ = [];
+const { railway, distantStation, platforms } = buildStation(box, canvas2d, addCollider, timber, buildingCameraBoxes);
+scene.add(railway, distantStation);
 let train, trainDir = -1, trainWay = 1, trainHalt = 0;
 const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.5;
 {
@@ -2797,69 +2801,19 @@ const TRAIN_NORTH = -99.3, TRAIN_SOUTH = -9.7, TRAIN_SPEED = 9, TRAIN_STAND = 3.
     box(0.115, 0.17, 109, steel, EL_X + side * 0.79, railHeight - 0.085, -54.5);
   }
   for (let z = -108.75; z < 0; z += 0.95) box(3.5, 0.16, 0.31, COLORS.woodDark, EL_X, 6.43, z);
+  // Make one trestle and instance it down the avenue.
+  box(.84, .33, .85, 0x8b8674, EL_X, .16, 0, supports);
+  box(.33, 5.25, .29, girder, EL_X, 2.96, 0, supports);
+  for (const side of [-1, 1]) {
+    box(.59, 5.25, .12, ironEdge, EL_X, 2.96, side * .21, supports);
+    const brace = beam(EL_X, 4.02, 0, EL_X + side * 1.62, 5.55, 0, .14, girder, supports);
+    brace.castShadow = brace.receiveShadow = true;
+  }
+  box(3.75, .3, .62, ironEdge, EL_X, 5.52, 0, supports);
   for (let z = -108; z <= 0; z += 10) {
-    box(0.84, 0.33, 0.85, 0x8b8674, EL_X, 0.16, z);
-    box(0.33, 5.25, 0.29, girder, EL_X, 2.96, z);
-    for (const side of [-1, 1]) {
-      box(0.59, 5.25, 0.12, ironEdge, EL_X, 2.96, z + side * 0.21);
-      beam(EL_X, 4.02, z, EL_X + side * 1.62, 5.55, z, 0.14, girder);
-    }
-    box(3.75, 0.3, 0.62, ironEdge, EL_X, 5.52, z);
-    addCollider(EL_X, z, 0.7, 0.7, 0.3);
+    columnZ.push(z);
+    addCollider(EL_X, z, .84, .85, .35);
   }
-
-  // Timber platforms flank the open track. The canopy fascia carries a
-  // painted station board, legible from the two sidewalks.
-  const [signCanvas, signCtx] = canvas2d(512, 88);
-  signCtx.fillStyle = '#253938';
-  signCtx.fillRect(0, 0, 512, 88);
-  signCtx.strokeStyle = '#caba91';
-  signCtx.lineWidth = 3;
-  signCtx.strokeRect(5, 5, 502, 78);
-  signCtx.fillStyle = '#fff3d4';
-  signCtx.font = 'bold 43px Georgia, serif';
-  signCtx.textAlign = 'center';
-  signCtx.textBaseline = 'middle';
-  signCtx.fillText('THIRD AVENUE', 256, 46);
-  const signTexture = new THREE.CanvasTexture(signCanvas);
-  signTexture.colorSpace = THREE.SRGBColorSpace;
-  signTexture.anisotropy = 4;
-  const signMat = new THREE.MeshLambertMaterial({ map: signTexture });
-  const stationZ = -58;
-  for (const side of [-1, 1]) {
-    const x = EL_X + side * 2.87, outer = EL_X + side * 3.78;
-    box(2.05, 0.35, 12.5, 0x795d44, x, 6.75, stationZ);
-    box(0.12, 0.14, 12.5, 0xe1cf9f, EL_X + side * 1.89, 6.93, stationZ);
-    box(0.18, 0.27, 12.4, girder, outer, 6.48, stationZ);
-    for (const dz of [-4.6, 0, 4.6]) {
-      box(2.48, 0.22, 0.26, ironEdge, x - side * 0.14, 6.39, stationZ + dz);
-      beam(EL_X + side * 1.55, 5.53, stationZ + dz, outer, 6.46, stationZ + dz, 0.13, girder);
-      box(0.21, 2.74, 0.21, 0x53604e, outer, 8.29, stationZ + dz);
-      beam(outer, 8.7, stationZ + dz, outer, 9.58, stationZ + dz + 0.95, 0.085, ironEdge);
-      beam(outer, 8.7, stationZ + dz, outer, 9.58, stationZ + dz - 0.95, 0.085, ironEdge);
-    }
-    const roof = box(2.5, 0.17, 11.8, 0x566661, x, 9.7, stationZ);
-    roof.rotation.z = side * -0.13;
-    box(0.14, 0.25, 11.9, 0xbda981, outer + side * 0.26, 9.46, stationZ);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(4.9, 0.85), signMat);
-    sign.rotation.y = side * Math.PI / 2;
-    sign.position.set(outer + side * 0.31, 9.0, stationZ);
-    scene.add(sign);
-  }
-  const stairRun = 5.3, stairFootX = EL_X - 8.15, stepCount = 18;
-  for (let i = 0; i < stepCount; i++) {
-    const x = stairFootX + stairRun * (i + 0.5) / stepCount;
-    box(stairRun / stepCount + 0.025, 0.17, 1.52, 0x9c8162, x, (i + 1) * 6.92 / stepCount - 0.08, -55.2);
-  }
-  for (const side of [-1, 1]) {
-    const z = -55.2 + side * 0.79;
-    beam(stairFootX, 0.04, z, stairFootX + stairRun, 6.81, z, 0.14, girder);
-    beam(stairFootX, 0.89, z, stairFootX + stairRun, 7.82, z, 0.07, ironEdge);
-    for (const t of [0, 0.33, 0.67, 1]) {
-      box(0.075, 1.02, 0.075, ironEdge, stairFootX + t * stairRun, 0.47 + t * 6.93, z);
-    }
-  }
-  addCollider(EL_X - 6.4, -55.2, 3.6, 1.8, 0.3);
 
   // A short tank engine with a cab, saddle tanks, drivers and brass
   // fittings. The stack stays directly under the existing smoke emitter.
@@ -3152,7 +3106,6 @@ let bridgeCameraMesh;
 
 /* ---------------- piers & ships ---------------- */
 
-const timber = surfaceTile('old_planks_02', '#947558');
 const decking = new THREE.MeshStandardMaterial({
   map: timber, bumpMap: timber, bumpScale: 0.045, roughness: 0.88, envMapIntensity: 0.18,
 });
@@ -5314,6 +5267,8 @@ function animate() {
     const { x, z } = player.position;
     for (let i = 0; i < steps; i++) {
       const next = shoreStep(player.position.x, player.position.z, vel.x * stride, vel.z * stride);
+      platform = stationStep(platforms, platform, player.position, ...next);
+      if (platform) continue;
       const [nx, nz] = collide(...next);
       if (isWalkable(nx, nz)) player.position.set(nx, 0, nz);
     }
@@ -5331,9 +5286,10 @@ function animate() {
   legL.position.y = 0.95 + Math.max(0, -Math.cos(walkPhase)) * swing * 0.23;
   legR.position.y = 0.95 + Math.max(0, Math.cos(walkPhase)) * swing * 0.23;
   player.rotation.x = moving * 0.07; // a slight lean into the walk
-  const onDeck = onPlanks(player.position.x, player.position.z);
+  const elevation = platform ? stationHeight(player.position.z) : 0;
+  const onDeck = !!platform || onPlanks(player.position.x, player.position.z);
   if (!state.riding) {
-    const pavement = onDeck ? 0.11 : groundHeight(player.position.x, player.position.z);
+    const pavement = elevation || (onDeck ? 0.11 : groundHeight(player.position.x, player.position.z));
     // Lower the hips as the legs spread. Raising them at full stride lifts
     // both boots clear of the street at the same time.
     const drop = 0.83 * player.scale.y * (1 - Math.cos(legL.rotation.x));
@@ -5361,7 +5317,7 @@ function animate() {
     const u = smoothstep01(Math.min(1, finale.t / (finale.dur - 3)));
     finale.curve.getPoint(u, _camPos);
     const lookK = smoothstep01(Math.min(1, finale.t / 5));
-    _lookGoal.set(player.position.x, 1.9, player.position.z).lerp(LIBERTY_LOOK, lookK);
+    _lookGoal.set(player.position.x, 1.9 + elevation, player.position.z).lerp(LIBERTY_LOOK, lookK);
   } else if (chartView) {
     _camPos.copy(CHART_CAM_POS);
     _lookGoal.copy(CHART_LOOK_AT);
@@ -5397,11 +5353,14 @@ function animate() {
       const follow = smoothstep01(Math.max(0, Math.min(1, (away + 0.85) / 0.85)));
       cam.yaw = angleLerp(cam.yaw, Math.atan2(vel.x, vel.z) + Math.PI, (1 - Math.pow(0.55, dt)) * follow);
     }
-    _head.set(player.position.x, 1.9, player.position.z);
+    _head.set(player.position.x, 1.9 + elevation, player.position.z);
+    // Looking back down the stairs, lift the eye up the slope behind him.
+    const eyeZ = player.position.z + Math.cos(cam.yaw) * cam.dist;
+    const floor = stationCameraFloor(player.position, elevation, eyeZ);
     _toCam.set(
       player.position.x + Math.sin(cam.yaw) * cam.dist,
-      cam.height,
-      player.position.z + Math.cos(cam.yaw) * cam.dist
+      cam.height + floor,
+      eyeZ
     ).sub(_head);
     const fullDist = _toCam.length();
     _toCam.normalize();
@@ -5571,7 +5530,7 @@ function animate() {
   // --- "you are here" beacon, only meaningful from altitude ---
   beacon.visible = chartView && state.started;
   if (beacon.visible) {
-    beacon.position.set(player.position.x, 0, player.position.z);
+    beacon.position.set(player.position.x, elevation, player.position.z);
     beaconCone.position.y = 7 + Math.sin(t * 2.4) * 0.7;
     beaconCone.rotation.y = t;
   }
@@ -5740,6 +5699,7 @@ function animate() {
   if ((state.modal || fieldGuide.open) && !finale && t - lastRender < 0.1) return;
   lastRender = t;
   updateLamps(camera.position, lookTarget, chartView);
+  updateRailView(camera.position, player.position, platform, chartView || !!finale);
   // On foot keep the map locked to every stride. While standing still,
   // only distant street traffic, sails and birds move in the shadow pass.
   if (moving || state.riding || finale || t - lastShadow > 1 / 18) {
@@ -5856,11 +5816,14 @@ function bake(root, skip = new Set()) {
   const blocks = buildWharves(scene, banks, box, cylBetween);
   // whatever is animated, or is asked after by name later, is left alone
   const moving = [
-    player, beacon, diana, train, whale,
+    player, beacon, diana, railway, distantStation, train, whale,
     ...markers.map((m) => m.g), ...gulls.map((gl) => gl.g),
     ...bobbers.map((b) => b.obj), ...wanderers.map((w) => w.g),
   ];
   bake(scene, new Set([...moving, ...occluders]));
+  const parts = platforms.flatMap(p => [p.stairs, p.roof, p.portal]);
+  bake(railway, new Set(parts));
+  for (const group of [...parts, supports, distantStation]) bake(group);
   for (const group of [train, diana, whale, ...bobbers.map((b) => b.obj), ...wanderers.map((w) => w.g)]) bake(group);
   for (const w of wanderers) w.g = pedestrianLOD(w.g);
   blocks.push({ x: LIBERTY.x, z: LIBERTY.z, w: 10, d: 10, h: 10 });
@@ -5868,6 +5831,7 @@ function bake(root, skip = new Set()) {
   reflectHarbor = harborMirror(WATER_Y, blocks, bridgeCameraMesh, bobbers, shipMats);
 }
 
+const updateRailView = railView(scene, railway, distantStation, platforms, supports, columnZ);
 const updateLamps = streetLighting(scene, lamps);
 const groundHeight = walkingSurface(scene, groundSurfaces);
 shadeGround([...groundSurfaces, manhattan.material[0], decking], colliders, roundColliders, player.position);

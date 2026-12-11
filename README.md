@@ -32,6 +32,7 @@ Open the Field guide from the cover or the book button while exploring to review
 - **M** (or the Chart View button) toggles a bird's-eye view of the whole island, in the spirit of the original 1982 map
 - **Tap** any pin or landmark, on the streets or from the chart, to read its story; a site is charted only on foot, standing at its marker
 - A **boat** lies at the landing on the tip of the Battery, where the walk begins: board it from the end of the stage (**E**, or the on-screen button) to cross to the Statue of Liberty, walk round her ramparts, and ride back
+- At **the Third Avenue El**, walk up either staircase to watch the train from the platform. Walk back down the same way or cross beneath the landing at street level.
 - **Escape** closes an open card
 - The compass names the nearest uncharted site and gives its distance in paces. Pick a site in the Chart Key or choose **Set as destination** on a distant site’s card. The needle points toward it on foot, and a line shows the bearing on the chart. Select it again to return to the nearest uncharted site.
 - Charted sites are remembered between visits ("begin a new chart" on the
@@ -104,12 +105,15 @@ python -m playwright install chromium
 python tests/chart_walk.py http://localhost:8000
 python tests/waterfront.py http://localhost:8000
 python tests/voyage.py http://localhost:8000
+python tests/el_station.py http://localhost:8000
 ```
 
 The chart test drives the controls and restores an older save. The waterfront
 test inspects the generated lots, paving, camera and collisions. The voyage
 test advances the game clock through both crossings, visits each marker,
-and checks the ending and reload with both motion preferences.
+and checks the ending and reload with both motion preferences. The El test
+walks both stairways, checks the platform edges and site visit, and measures
+cross-street clearance against the rendered geometry in three city layouts.
 
 ## Deploy on Vercel
 

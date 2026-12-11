@@ -106,3 +106,150 @@ export function bluestoneFlags() {
   }
   return finishStone(ctx, 15);
 }
+
+// The local photographs load independently of startup. Keep a usable tile
+// even if a file can't be fetched, and reuse the texture for bump mapping.
+export function surfaceTile(name, fallback) {
+  let tile = fallback;
+  if (typeof fallback === 'string') {
+    const patch = document.createElement('canvas');
+    patch.width = patch.height = 1;
+    const ctx = patch.getContext('2d');
+    ctx.fillStyle = fallback;
+    ctx.fillRect(0, 0, 1, 1);
+    tile = new THREE.CanvasTexture(patch);
+  }
+  tile.wrapS = tile.wrapT = THREE.RepeatWrapping;
+  tile.colorSpace = THREE.SRGBColorSpace;
+  tile.anisotropy = 4;
+  const img = new Image();
+  img.onload = () => {
+    // The placeholder may already have immutable GPU storage of another size.
+    tile.dispose();
+    tile.image = img;
+    tile.needsUpdate = true;
+  };
+  img.src = new URL(`../assets/materials/${name}.webp`, import.meta.url).href;
+  return tile;
+}
+
+// Bake soft contact shading once from the unpadded footprints. One texel
+// covers an eighth of a pace, with north at the top. The same map works
+// across strips of paving, lawns, the piers and the unpaved ground.
+export function shadeGround(materials, rectangles, circles, walker) {
+  const atlas = document.createElement('canvas');
+  atlas.width = 1024;
+  atlas.height = 2048;
+  const ctx = atlas.getContext('2d');
+  ctx.fillStyle = 'white';
+  ctx.fillRect(0, 0, atlas.width, atlas.height);
+  ctx.translate(atlas.width / 2, atlas.height / 2);
+  ctx.scale(8, 8);
+  ctx.fillStyle = '#403a31';
+  for (const [blur, opacity] of [[15, 0.53], [4, 0.86]]) {
+    ctx.shadowBlur = blur;
+    ctx.shadowColor = `rgba(25,20,15,${opacity})`;
+    for (const { x0, x1, z0, z1, pad } of rectangles) {
+      ctx.fillRect(x0 + pad, z0 + pad, x1 - x0 - 2 * pad, z1 - z0 - 2 * pad);
+    }
+    for (const { x, z, r } of circles) {
+      ctx.beginPath();
+      ctx.arc(x, z, r - 0.35, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+  const shade = new THREE.CanvasTexture(atlas);
+  shade.flipY = false;
+  for (const mat of materials) {
+    mat.onBeforeCompile = shader => {
+      shader.uniforms.shade = { value: shade };
+      shader.uniforms.walker = { value: walker };
+      shader.vertexShader = 'varying vec2 groundXZ;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', `#include <begin_vertex>
+        groundXZ = (modelMatrix * vec4(position, 1.)).xz;`);
+      shader.fragmentShader = `
+        varying vec2 groundXZ;
+        uniform sampler2D shade;
+        uniform vec3 walker;
+      ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+        vec2 delta = (groundXZ - walker.xz) * vec2(1.55, 1.9);
+        float contact = max(0., 1. - dot(delta, delta)) * (1. - smoothstep(.2, .9, walker.y));
+        float light = texture2D(shade, .5 + groundXZ / vec2(128., 256.)).r;
+        outgoingLight *= light * (1. - .62 * contact * contact);
+        #include <opaque_fragment>`);
+    };
+  }
+}
+
+// Project the flat lawns, walks and streets into a small height field once.
+// Sampling it under the boots avoids a raycast against every kerb per frame.
+export function walkingSurface(scene, surfaces) {
+  const canvas = document.createElement('canvas');
+  const scale = 4;
+  canvas.width = 128 * scale;
+  canvas.height = 256 * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.scale(scale, scale);
+  ctx.globalCompositeOperation = 'lighten';
+  const p = new THREE.Vector3();
+  scene.updateMatrixWorld();
+  scene.traverse(mesh => {
+    if (!mesh.isMesh || !surfaces.includes(mesh.material)) return;
+    const { index, attributes: { position } } = mesh.geometry;
+    const count = index ? index.count : position.count;
+    for (let i = 0; i < count; i += 3) {
+      ctx.beginPath();
+      for (let j = i; j < i + 3; j++) {
+        p.fromBufferAttribute(position, index ? index.getX(j) : j).applyMatrix4(mesh.matrixWorld);
+        ctx.lineTo(p.x, p.z);
+      }
+      ctx.fillStyle = `rgb(${Math.round(p.y * 2000)},0,0)`;
+      ctx.fill();
+    }
+  });
+  const { width, height } = canvas;
+  const { data } = ctx.getImageData(0, 0, width, height);
+  return (x, z) => {
+    const i = Math.floor(x * scale + width / 2), j = Math.floor(z * scale + height / 2);
+    return data[4 * (i + j * width)] / 2000;
+  };
+}
+
+// Clip a horizontal PlaneGeometry to the convex shoreline before batching.
+// Interpolate the tile coordinates as well, so the last stones in a row
+// end at the seawall without stretching or hanging over the water.
+export function pave(strips, plane, coast) {
+  const { position, uv } = plane.attributes;
+  let corners = [0, 2, 3, 1].map(i => [position.getX(i), position.getZ(i), uv.getX(i), uv.getY(i)]);
+  let clipped = false;
+  for (let i = 0; i < coast.length; i++) {
+    const [x, z] = coast[i], [bx, bz] = coast[(i + 1) % coast.length];
+    const dx = bx - x, dz = bz - z;
+    const inset = 0.08 * Math.hypot(dx, dz);
+    const distance = p => dx * (p[1] - z) - dz * (p[0] - x) - inset;
+    if (corners.every(p => distance(p) >= 0)) continue;
+    const inside = [];
+    let prev = corners[corners.length - 1];
+    for (const p of corners) {
+      const a = distance(prev), b = distance(p);
+      if ((a < 0) !== (b < 0)) {
+        inside.push(prev.map((value, j) => value + (p[j] - value) * a / (a - b)));
+      }
+      if (b >= 0) inside.push(p);
+      prev = p;
+    }
+    if (inside.length < 3) return;
+    corners = inside;
+    clipped = true;
+  }
+  if (clipped) {
+    const y = position.getY(0), indices = [];
+    for (let j = 2; j < corners.length; j++) indices.push(0, j - 1, j);
+    plane.setIndex(indices);
+    plane.setAttribute('position', new THREE.Float32BufferAttribute(corners.flatMap(([x, z]) => [x, y, z]), 3));
+    plane.setAttribute('normal', new THREE.Float32BufferAttribute(corners.flatMap(() => [0, 1, 0]), 3));
+    plane.setAttribute('uv', new THREE.Float32BufferAttribute(corners.flatMap(p => p.slice(2)), 2));
+  }
+  strips.push(plane);
+}

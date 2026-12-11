@@ -64,7 +64,7 @@
         <h2 id="guide-heading">Field guide</h2>
         <form method="dialog"><button class="close-x" aria-label="Close field guide">&times;</button></form>
       </div>
-      <p class="guide-intro">You step ashore at the Battery. Follow the compass to a red marker, or choose a destination in the Chart Key.</p>
+      <p class="guide-intro">You step ashore at the Battery. Follow the compass to a red marker. Choose a destination in the Chart Key or tap a distant marker and select “Set as destination.”</p>
       <dl class="bindings">
         <div><dt>Walk</dt><dd>W A S D, arrow keys, or left thumb</dd></div>
         <div><dt>Look around</dt><dd>Drag, swipe with your right thumb, or use J / L</dd></div>
@@ -124,7 +124,10 @@
       <div id="card-media"></div>
       <div id="card-body"></div>
       <p id="card-artifact" class="artifact"></p>
-      <button id="card-close">Continue exploring</button>
+      <div class="card-actions">
+        <button id="card-compass" hidden>Set as destination</button>
+        <button id="card-close">Continue exploring</button>
+      </div>
     </div>
   </dialog>
 

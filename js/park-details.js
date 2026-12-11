@@ -1,6 +1,7 @@
 // Repeated pieces from the parks and promenades. The scene's static mesh
 // pass batches their geometry. The leaf clusters all share one cutout map.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 function turned(profile, segments, color) {
   const points = profile.map(([r, y]) => new THREE.Vector2(r, y));
@@ -112,20 +113,52 @@ panes.material.emissive.setHex(0xffbd63);
 panes.material.emissiveIntensity = 0.08;
 const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.018, 0.45, 5), post.material);
 
-export function promenadeLamp(x, z) {
-  const lamp = new THREE.Group();
-  lamp.add(post.clone(), panes.clone(), cap.clone());
+// Three batches cover every lamp on the island. At distance the shaft
+// replaces the full ironwork. Both levels keep their illuminated panes.
+export function streetLighting(scene, sites) {
+  const parts = [post.geometry, cap.geometry];
   for (let i = 0; i < 4; i++) {
     const a = i * Math.PI / 2;
-    const frame = rail.clone();
-    frame.position.set(Math.sin(a) * 0.20, 3.0, Math.cos(a) * 0.20);
-    frame.rotation.set(0.18 * Math.cos(a), 0, -0.18 * Math.sin(a));
-    lamp.add(frame);
+    rail.position.set(Math.sin(a) * 0.20, 3.0, Math.cos(a) * 0.20);
+    rail.rotation.set(0.18 * Math.cos(a), 0, -0.18 * Math.sin(a));
+    rail.updateMatrix();
+    parts.push(rail.geometry.clone().applyMatrix4(rail.matrix));
   }
-  lamp.position.set(x, 0, z);
-  lamp.rotation.y = Math.PI / 4;
-  lamp.traverse(part => { if (part.isMesh) part.castShadow = true; });
-  return lamp;
+  const batch = (geometry, material) => {
+    const mesh = new THREE.InstancedMesh(geometry, material, sites.length);
+    mesh.frustumCulled = false; // membership changes with the camera
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(mesh);
+    return mesh;
+  };
+  const near = batch(mergeGeometries(parts), post.material);
+  near.castShadow = true;
+  const far = batch(new THREE.CylinderGeometry(.08, .12, 3.37, 4).translate(0, 1.685, 0), post.material);
+  const glass = batch(panes.geometry, panes.material);
+  const transforms = sites.map(([x, z]) => new THREE.Matrix4().makeRotationY(Math.PI / 4).setPosition(x, 0, z));
+
+  return (eye, focus, chart) => {
+    const dx = focus.x - eye.x, dz = focus.z - eye.z;
+    const lengthSq = Math.max(.001, dx * dx + dz * dz);
+    near.count = far.count = glass.count = 0;
+    for (let i = 0; i < sites.length; i++) {
+      const x = sites[i][0] - eye.x, z = sites[i][1] - eye.z;
+      const d2 = x * x + z * z;
+      if (!chart) {
+        if (d2 > 120 * 120) continue;
+        // When a lantern crosses the chase camera, keep the walker in
+        // sight without forcing a camera jump around a slender post.
+        const t = (x * dx + z * dz) / lengthSq;
+        if (eye.y < 4.5 && d2 < 1.5 * 1.5) continue;
+        if (t > 0 && t < 1 && eye.y + (focus.y - eye.y) * t < 3.75 &&
+            (x - t * dx) ** 2 + (z - t * dz) ** 2 < .34 ** 2) continue;
+      }
+      const frame = !chart && d2 < 34 * 34 ? near : far;
+      frame.setMatrixAt(frame.count++, transforms[i]);
+      glass.setMatrixAt(glass.count++, transforms[i]);
+    }
+    near.instanceMatrix.needsUpdate = far.instanceMatrix.needsUpdate = glass.instanceMatrix.needsUpdate = true;
+  };
 }
 
 export function lightGasLamps(warmth) {
